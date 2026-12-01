@@ -32,6 +32,9 @@ class _Logger:
     def debug(self, *_args: object) -> None:
         pass
 
+    def exception(self, *args: object) -> None:
+        self.records.append(("exception", *args))
+
 
 def test_run_now_command_accepts_an_explicit_system_or_user_scope() -> None:
     parser = cli.build_parser()
@@ -298,6 +301,7 @@ def test_system_install_persists_the_canonical_executable_path(
     symlink.symlink_to(target)
     checked: list[Path] = []
     installed: list[Path] = []
+    logger = _Logger()
 
     class Installer:
         def __init__(self, paths) -> None:
@@ -309,12 +313,109 @@ def test_system_install_persists_the_canonical_executable_path(
     monkeypatch.setattr(cli, "_executable_path", lambda: symlink)
     monkeypatch.setattr(cli, "_require_root", lambda _action: None)
     monkeypatch.setattr(cli, "_require_trusted_system_install", checked.append)
+    monkeypatch.setattr(cli, "configure_logging", lambda *_args, **_kwargs: logger)
     monkeypatch.setattr(cli, "SystemInstaller", Installer)
 
     assert cli._install(system_mode=True) == 0
 
     assert checked == [target.resolve()]
     assert installed == [target.resolve()]
+    assert logger.records == [
+        ("%s installation started.", "system"),
+        ("%s installation completed.", "system"),
+    ]
+
+
+def test_user_install_logs_to_private_user_log(monkeypatch, tmp_path: Path) -> None:
+    home = tmp_path / "alice"
+    home.mkdir()
+    executable = home / ".local/bin/user-updater"
+    logger = _Logger()
+    configured: list[tuple[Path, dict[str, object]]] = []
+    installed: list[object] = []
+
+    class Installer:
+        def __init__(self, paths) -> None:
+            installed.append(paths)
+
+        def install(self) -> None:
+            pass
+
+    def configure(log_file: Path, **kwargs: object) -> _Logger:
+        configured.append((log_file, kwargs))
+        return logger
+
+    monkeypatch.setattr(cli.Path, "home", lambda: home)
+    monkeypatch.setattr(cli, "_executable_path", lambda: executable)
+    monkeypatch.setattr(cli, "configure_logging", configure)
+    monkeypatch.setattr(cli, "UserInstaller", Installer)
+
+    assert cli._install(system_mode=False) == 0
+
+    assert configured == [
+        (home / ".local/state/user-updater/updater.log", {"private": True})
+    ]
+    assert len(installed) == 1
+    assert logger.records == [
+        ("%s installation started.", "user"),
+        ("%s installation completed.", "user"),
+    ]
+
+
+@pytest.mark.parametrize("system_mode", [False, True])
+def test_uninstall_logs_action_for_each_scope(
+    monkeypatch, tmp_path: Path, system_mode: bool
+) -> None:
+    home = tmp_path / "alice"
+    home.mkdir()
+    paths = AppPaths(
+        policy=tmp_path / "project.yaml",
+        state=tmp_path / "system" / "state.json",
+        user_state_dir=tmp_path / "system" / "users",
+        builder_home=tmp_path / "system" / "builders",
+        sudoers=tmp_path / "sudoers",
+        request=tmp_path / "requests" / "user-tools.json",
+        log_file=tmp_path / "logs" / "updater.log",
+    )
+    logger = _Logger()
+    log_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    uninstalled: list[bool] = []
+
+    class Installer:
+        def __init__(self, *_args) -> None:
+            pass
+
+        def uninstall(self, *, purge: bool) -> None:
+            uninstalled.append(purge)
+
+    def configure(*args: object, **kwargs: object) -> _Logger:
+        log_calls.append((args, kwargs))
+        return logger
+
+    monkeypatch.setattr(cli.Path, "home", lambda: home)
+    monkeypatch.setattr(cli, "system_paths", lambda: paths)
+    monkeypatch.setattr(cli, "_executable_path", lambda: home / ".local/bin/user-updater")
+    monkeypatch.setattr(cli, "configure_logging", configure)
+    if system_mode:
+        monkeypatch.setattr(cli, "_require_root", lambda _action: None)
+        monkeypatch.setattr(cli, "SystemInstaller", Installer)
+    else:
+        monkeypatch.setattr(cli, "UserInstaller", Installer)
+
+    assert cli._uninstall(system_mode=system_mode, purge=True) == 0
+
+    scope = "system" if system_mode else "user"
+    assert uninstalled == [True]
+    assert logger.records == [
+        ("%s uninstallation started (purge=%s).", scope, True),
+        ("%s uninstallation completed (purge=%s).", scope, True),
+    ]
+    if system_mode:
+        assert log_calls == [((paths.log_file,), {})]
+    else:
+        assert log_calls == [
+            ((home / ".local/state/user-updater/updater.log",), {"private": True})
+        ]
 
 
 def test_cli_applies_owner_tool_preferences_within_admin_allow_list(

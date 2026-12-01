@@ -208,11 +208,27 @@ def _install(system_mode: bool) -> int:
         _require_root("machine-wide installation")
         executable = executable.resolve()
         _require_trusted_system_install(executable)
-        SystemInstaller(InstallPaths(executable=executable)).install()
-        print("Installed machine-wide service and all-user desktop autostart.")
+        logger = configure_logging(system_paths().log_file)
+        scope = "system"
+        installer = SystemInstaller(InstallPaths(executable=executable))
     else:
         home = Path.home()
-        UserInstaller(UserInstallPaths(home=home, executable=executable)).install()
+        user_paths = UserInstallPaths(home=home, executable=executable)
+        logger = configure_logging(user_paths.state_dir / "updater.log", private=True)
+        scope = "user"
+        installer = UserInstaller(user_paths)
+
+    logger.info("%s installation started.", scope)
+    try:
+        installer.install()
+    except Exception:
+        logger.exception("%s installation failed.", scope)
+        raise
+
+    logger.info("%s installation completed.", scope)
+    if system_mode:
+        print("Installed machine-wide service and all-user desktop autostart.")
+    else:
         print("Installed user-scoped timer and desktop autostart (no system updates).")
     return 0
 
@@ -220,9 +236,23 @@ def _install(system_mode: bool) -> int:
 def _uninstall(system_mode: bool, purge: bool) -> int:
     if system_mode:
         _require_root("machine-wide uninstall")
-        SystemInstaller().uninstall(purge=purge)
+        logger = configure_logging(system_paths().log_file)
+        scope = "system"
+        installer = SystemInstaller()
     else:
-        UserInstaller(UserInstallPaths(Path.home(), _executable_path())).uninstall(purge=purge)
+        user_paths = UserInstallPaths(Path.home(), _executable_path())
+        logger = configure_logging(user_paths.state_dir / "updater.log", private=True)
+        scope = "user"
+        installer = UserInstaller(user_paths)
+
+    logger.info("%s uninstallation started (purge=%s).", scope, purge)
+    try:
+        installer.uninstall(purge=purge)
+    except Exception:
+        logger.exception("%s uninstallation failed (purge=%s).", scope, purge)
+        raise
+
+    logger.info("%s uninstallation completed (purge=%s).", scope, purge)
     print(
         "Updater integration removed."
         if not purge

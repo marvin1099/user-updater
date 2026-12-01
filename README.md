@@ -80,6 +80,7 @@ user-updater validate-policy /etc/user-updater/project.yaml
 The compact window shows task status and response controls. **Full details** provides output, retry controls, tool preferences, run history, and log access. Admin settings also includes a testing section; simulated runs never invoke update commands.
 
 Per-user state and personal-tool output are readable only by their owner. The shared system log is readable by local users but writable only by root. Run history keeps up to 20 metadata-only summaries per task. If a worker is interrupted during an update, the next tick marks that run failed rather than replaying a potentially partial update.
+Install and uninstall actions are also recorded in the corresponding system or private user log. `uninstall --purge` removes those logs along with the saved local data.
 
 Automatic window placement is enabled by default. KDE Plasma Wayland can use optional `kdotool`; compositors supporting `wlr-layer-shell` can use the optional native bridge. Otherwise, placement is left to the desktop compositor.
 
