@@ -308,7 +308,8 @@ def test_service_reads_valid_user_deferral_then_runs_after_response_window(
 ) -> None:
     policy_file = tmp_path / "project.yaml"
     policy_file.write_text(
-        "version: 1\nupdates:\n  run_system: false\n  run_user_tools: false\n",
+        "version: 1\nschedule:\n  automatic_user_tools: true\n"
+        "updates:\n  run_system: false\n  run_user_tools: false\n",
         encoding="utf-8",
     )
     policy = load_policy(policy_file)
@@ -651,6 +652,59 @@ def test_personal_user_prompt_now_uses_personal_update_message(tmp_path: Path) -
     assert store.load().phase == "awaiting_response"
     assert "personal-tool update prompt was scheduled" in store.load().message
     assert workflow.calls == 0
+
+
+def test_manual_prompt_deferral_catches_up_after_offline_time_when_automatic_schedule_is_off(
+    tmp_path: Path,
+) -> None:
+    raw = policy_to_mapping(load_policy())
+    raw["schedule"]["automatic_user_tools"] = False
+    policy = validate_policy_data(raw)
+    store = StateStore(tmp_path / "user.json")
+    home = tmp_path / "alice"
+    home.mkdir()
+    workflow = FakeWorkflow()
+    current = [NOW]
+    service = UpdateService(
+        policy,
+        store,
+        workflow,
+        request_homes=lambda: [RequestHome(home, os.getuid())],
+        clock=lambda: current[0],
+        task_id="user-tools",
+        response_minutes=5,
+    )
+
+    assert service.schedule_prompt_now(NOW).value == "waiting_for_response"
+    run_id = store.load().run_id
+    defer_at = NOW + timedelta(minutes=1)
+    save_request(
+        task_request_path(home, "user-tools"),
+        UserRequest(
+            run_id or "",
+            "defer",
+            1,
+            submitted_at=defer_at.isoformat(),
+        ),
+    )
+    current[0] = defer_at
+    assert service.tick(defer_at).value == "deferred"
+    deferred_until = datetime.fromisoformat(store.load().deferred_until or "")
+
+    # The computer is off past the selected time; the next timer tick catches up.
+    resumed_at = deferred_until + timedelta(hours=3)
+    current[0] = resumed_at
+    assert service.tick(resumed_at).value == "waiting_for_response"
+    assert store.load().response_deadline == (resumed_at + timedelta(minutes=5)).isoformat()
+    assert workflow.calls == 0
+
+    current[0] = resumed_at + timedelta(minutes=5)
+    assert service.tick(current[0]).value == "run"
+    assert workflow.calls == 1
+    assert store.load().phase == "succeeded"
+
+    assert service.tick(current[0] + timedelta(days=10)).value == "not_due"
+    assert workflow.calls == 1
 
 
 def test_scheduled_prompt_waits_for_response_before_running_updates(tmp_path: Path) -> None:

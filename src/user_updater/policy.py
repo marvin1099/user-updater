@@ -27,6 +27,7 @@ _DEFAULTS: dict[str, Any] = {
         "user_tools_days": ["thu", "sun"],
         "user_tools_time": "18:00",
         "user_tools_response_minutes": 5,
+        "automatic_user_tools": True,
         "check_interval_minutes": 1,
     },
     "network": {"stable_seconds": 60},
@@ -80,6 +81,7 @@ class SchedulePolicy:
     user_tools_days: tuple[str, ...]
     user_tools_time: str
     user_tools_response_minutes: int
+    automatic_user_tools: bool
     check_interval_minutes: int
 
 
@@ -195,9 +197,20 @@ def validate_policy_data(raw: Any) -> Policy:
         # this obsolete setting so existing installations migrate on next save.
         interaction.pop("max_deferrals_per_run", None)
     schedule = raw.get("schedule")
+    updates = raw.get("updates")
+    if "schedule" not in raw:
+        schedule = raw.setdefault("schedule", {})
     if isinstance(schedule, dict):
         # Personal tools now use the same calendar planner as system updates.
         schedule.pop("user_tools_interval_hours", None)
+        if (
+            "automatic_user_tools" not in schedule
+            and isinstance(updates, dict)
+            and updates.get("run_user_tools") is False
+        ):
+            # Older user settings used run_user_tools as the automatic opt-out.
+            # Preserve that preference while allowing manual prompt scheduling.
+            schedule["automatic_user_tools"] = False
     merged = _merge_checked(_DEFAULTS, raw, "policy")
     return _make_policy(merged)
 
@@ -213,6 +226,7 @@ def policy_to_mapping(policy: Policy) -> dict[str, Any]:
             "user_tools_days": list(policy.schedule.user_tools_days),
             "user_tools_time": policy.schedule.user_tools_time,
             "user_tools_response_minutes": policy.schedule.user_tools_response_minutes,
+            "automatic_user_tools": policy.schedule.automatic_user_tools,
             "check_interval_minutes": policy.schedule.check_interval_minutes,
         },
         "network": {"stable_seconds": policy.network.stable_seconds},
@@ -421,6 +435,9 @@ def _make_policy(raw: dict[str, Any]) -> Policy:
             "schedule.user_tools_response_minutes",
             minimum=1,
             maximum=60,
+        ),
+        automatic_user_tools=_boolean(
+            schedule_raw["automatic_user_tools"], "schedule.automatic_user_tools"
         ),
         check_interval_minutes=_integer(
             schedule_raw["check_interval_minutes"],

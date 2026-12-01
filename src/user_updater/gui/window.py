@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..boot import current_boot_id
 from ..policy import Policy
 from ..requests import UserRequest, save_request
 from ..rescheduling import available_reschedule_hours
@@ -209,6 +210,7 @@ class UpdaterWindow(QWidget):
     admin_requested = Signal()
     user_settings_requested = Signal()
     system_retry_requested = Signal()
+    reboot_requested = Signal()
 
     def __init__(
         self,
@@ -230,7 +232,12 @@ class UpdaterWindow(QWidget):
         self._full_mode = False
         self._startup_refresh = True
         self._dismissed_runs: set[tuple[str, str | None]] = set()
+        self._dismissed_reboot_recommendation: tuple[str | None, str] | None = None
+        self._current_reboot_recommendation: tuple[str | None, str] | None = None
+        self._reboot_reminder_only = False
         self._status_error_dismissed = False
+        self._admin_enabled = admin_enabled
+        self._user_settings_enabled = user_settings_enabled
         self._system_retry_requested_for: str | None = None
         self._user_retry_requested_for: str | None = None
         self.setWindowTitle("User Updater Status")
@@ -301,6 +308,12 @@ class UpdaterWindow(QWidget):
         self.user_settings_button.clicked.connect(self.user_settings_requested.emit)
         self.close_button = QPushButton("Close")
         self.close_button.hide()
+        self.reboot_button = QPushButton("Reboot now")
+        self.reboot_button.setObjectName("rebootNow")
+        self.reboot_button.setToolTip(
+            "Restart the computer to finish applying the successful system updates."
+        )
+        self.reboot_button.hide()
         self.system_retry_button = (
             self.system_panel.retry_button
             if self.system_panel is not None
@@ -316,6 +329,7 @@ class UpdaterWindow(QWidget):
         buttons.addWidget(self.full_button)
         buttons.addWidget(self.admin_button)
         buttons.addWidget(self.user_settings_button)
+        buttons.addWidget(self.reboot_button)
         buttons.addStretch(1)
         buttons.addWidget(self.close_button)
         layout = QVBoxLayout(self)
@@ -330,6 +344,7 @@ class UpdaterWindow(QWidget):
         layout.addLayout(buttons)
 
         self.close_button.clicked.connect(self.close)
+        self.reboot_button.clicked.connect(self.reboot_requested.emit)
         # Backwards-compatible control access for user-only clients and tests.
         self.defer_choice = self.user_panel.defer_choice
         self.defer_button = self.user_panel.defer_button
@@ -371,10 +386,15 @@ class UpdaterWindow(QWidget):
             system_state = self.system_state_store.load() if self.system_state_store else None
         except StateError as exc:
             previous_phase = self._phase
+            self._reboot_reminder_only = False
             self.heading.setText("Updater status unavailable")
             self.message.setText(str(exc))
             self._phase = "failed"
+            self.close_button.setText("Close")
             self.close_button.setVisible(True)
+            self.full_button.setVisible(True)
+            self.admin_button.setVisible(self._admin_enabled)
+            self.user_settings_button.setVisible(self._user_settings_enabled)
             if previous_phase != self._phase:
                 self.phase_changed.emit(self._phase)
             if not self._full_mode and not self._status_error_dismissed:
@@ -385,6 +405,22 @@ class UpdaterWindow(QWidget):
             return
 
         self._status_error_dismissed = False
+        recommendation_boot_id = (
+            system_state.reboot_recommended_boot_id
+            if system_state is not None
+            else None
+        )
+        reboot_recommendation = (
+            (system_state.run_id, recommendation_boot_id)
+            if recommendation_boot_id is not None
+            and recommendation_boot_id == current_boot_id()
+            else None
+        )
+        self._current_reboot_recommendation = reboot_recommendation
+        reboot_recommended = (
+            reboot_recommendation is not None
+            and reboot_recommendation != self._dismissed_reboot_recommendation
+        )
         if not self.policy.updates.run_user_tools and user_state.phase not in {
             "running",
             "waiting_for_internet",
@@ -435,6 +471,7 @@ class UpdaterWindow(QWidget):
                 (task, state.run_id)
                 for task, state in states.items()
                 if state.phase == "succeeded"
+                and not (task == "system" and reboot_recommended)
             )
         for task, state in states.items():
             if state.phase == "waiting_for_internet" and previous_phase != "waiting_for_internet":
@@ -445,6 +482,15 @@ class UpdaterWindow(QWidget):
             if state.phase in _DISMISSIBLE_PHASES
         }
         self._dismissed_runs.intersection_update(live_run_keys)
+        dismissible_states = [
+            (task, state)
+            for task, state in states.items()
+            if state.phase in _DISMISSIBLE_PHASES
+        ]
+        status_dismissed = bool(dismissible_states) and all(
+            (task, state.run_id) in self._dismissed_runs
+            for task, state in dismissible_states
+        )
 
         running = [(task, state) for task, state in states.items() if state.phase == "running"]
         waiting_for_internet = any(
@@ -456,6 +502,15 @@ class UpdaterWindow(QWidget):
         )
         awaiting = any(state.phase == "awaiting_response" for state in states.values())
         deferred = any(state.phase == "deferred" for state in states.values())
+        can_show_reboot_reminder = (
+            not running and not waiting_for_internet and not awaiting and not deferred
+        )
+        self._reboot_reminder_only = (
+            reboot_recommended and can_show_reboot_reminder and status_dismissed
+        )
+        self.reboot_button.setVisible(
+            reboot_recommended and can_show_reboot_reminder
+        )
         if running:
             self._phase = "running"
             self.heading.setText("Updates are running")
@@ -496,27 +551,48 @@ class UpdaterWindow(QWidget):
             )
             if errors:
                 noun = "task" if len(errors) == 1 else "tasks"
-                self.message.setText(
+                message = (
                     f"{len(errors)} update {noun} failed. Open Full details to review the output."
                 )
+                if reboot_recommended:
+                    message += "\nA prior system update succeeded; reboot is still recommended."
+                self.message.setText(message)
             elif completed:
-                self.message.setText("Enabled updates completed successfully.")
+                message = "Enabled updates completed successfully."
+                if reboot_recommended:
+                    message += "\nReboot recommended."
+                self.message.setText(message)
+            elif reboot_recommended:
+                self._phase = "succeeded"
+                self.heading.setText("Update complete")
+                self.message.setText("System updates succeeded. Reboot recommended.")
             else:
                 self.message.setText("Waiting for the next scheduled update.")
 
-        self.close_button.setVisible(self._phase in {"deferred", "succeeded", "failed"})
-        if self._phase == "idle":
+        if self._reboot_reminder_only:
+            self.heading.setText("Reboot recommended")
+            self.message.setText(
+                "System updates succeeded. Restart the computer to finish applying them."
+            )
+        self.close_button.setText(
+            "Dismiss reminder" if self._reboot_reminder_only else "Close"
+        )
+        self.close_button.setVisible(
+            self._reboot_reminder_only or self._phase in {"deferred", "succeeded", "failed"}
+        )
+        self.full_button.setVisible(not self._reboot_reminder_only)
+        self.admin_button.setVisible(self._admin_enabled and not self._reboot_reminder_only)
+        self.user_settings_button.setVisible(
+            self._user_settings_enabled and not self._reboot_reminder_only
+        )
+        if self._reboot_reminder_only:
+            if self.system_panel is not None:
+                self.system_panel.hide()
+            self.user_panel.hide()
+        if self._phase == "idle" and not self._reboot_reminder_only:
             self.hide()
         elif not self._full_mode:
-            dismissible_states = [
-                (task, state)
-                for task, state in states.items()
-                if state.phase in _DISMISSIBLE_PHASES
-            ]
-            dismissed = bool(dismissible_states) and all(
-                (task, state.run_id) in self._dismissed_runs for task, state in dismissible_states
-            )
-            if dismissed:
+            if status_dismissed and not self._reboot_reminder_only:
                 self.hide()
             else:
                 self.show()
@@ -592,7 +668,7 @@ class UpdaterWindow(QWidget):
             ):
                 return
             self._dismiss_current_runs()
-            self.hide()
+            self.refresh()
 
     def _terminal_run_keys(
         self, tasks: set[str] | None = None
@@ -627,10 +703,15 @@ class UpdaterWindow(QWidget):
                 self._dismissed_runs.add((task, state.run_id))
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override name
-        if self._phase in _DISMISSIBLE_PHASES:
+        if self._reboot_reminder_only:
+            if self._current_reboot_recommendation is not None:
+                self._dismissed_reboot_recommendation = self._current_reboot_recommendation
+        elif self._phase in _DISMISSIBLE_PHASES:
             self._dismiss_current_runs()
         self._status_error_dismissed = True
         event.accept()
+        if self._current_reboot_recommendation is not None:
+            QTimer.singleShot(0, self.refresh)
 
 
 def _duration_label(hours: int) -> str:

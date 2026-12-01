@@ -29,6 +29,7 @@ _OPTIONAL_TEXT_FIELDS = {
     "finished_at",
     "retry_group_id",
     "retry_after",
+    "reboot_recommended_boot_id",
     "internet_wait_resume_phase",
     "internet_wait_resume_message",
     "internet_wait_action",
@@ -48,6 +49,7 @@ class UpdateState:
     automatic_retries_used: int = 0
     manual_retries_used: int = 0
     retry_after: str | None = None
+    reboot_recommended_boot_id: str | None = None
     scheduled_for: str | None = None
     response_deadline: str | None = None
     deferred_until: str | None = None

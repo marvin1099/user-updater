@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pwd
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtGui import QAction, QIcon
@@ -16,7 +17,11 @@ from ..state import StateStore
 from ..tool_preferences import UserToolPreferenceStore
 from .admin import open_admin_settings, start_system_retry
 from .full_window import FullDetailsWindow
-from .user_actions import schedule_personal_prompt, start_personal_update
+from .user_actions import (
+    request_system_reboot,
+    schedule_personal_prompt,
+    start_personal_update,
+)
 from .user_settings import open_user_settings
 from .window import UpdaterWindow
 
@@ -35,6 +40,13 @@ def run_gui(system_mode: bool = False) -> int:
         migrate_user_data_dirs(home, owner_uid=os.getuid())
     paths = system_paths(home) if system_mode else user_paths(home)
     policy = load_policy(paths.policy if paths.policy.exists() else None)
+    if not system_mode and not policy.updates.run_user_tools:
+        # In user-only installations this legacy flag represented opting out
+        # of automatic scheduling, not disabling manual personal-tool actions.
+        policy = replace(
+            policy,
+            updates=replace(policy.updates, run_user_tools=True),
+        )
     user_state_path = paths.user_state_dir / f"{os.getuid()}.json" if system_mode else paths.state
     user_state = StateStore(user_state_path, file_mode=0o600)
     system_state = StateStore(paths.state) if system_mode else None
@@ -127,6 +139,7 @@ def run_gui(system_mode: bool = False) -> int:
         )
     )
     window.system_retry_requested.connect(lambda: start_system_retry(window))
+    window.reboot_requested.connect(lambda: request_system_reboot(window))
     full_window.system_retry_requested.connect(lambda: start_system_retry(full_window))
     full_window.back_requested.connect(return_to_minimal)
     full_window.all_updates_done.connect(finish_full_details)

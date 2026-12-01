@@ -75,6 +75,7 @@ def test_state_store_round_trips_retry_group_and_counters(tmp_path: Path) -> Non
         ("phase", "half-running"),
         ("phase", 2),
         ("run_id", 42),
+        ("reboot_recommended_boot_id", 42),
         ("message", None),
         ("deferrals_used", -1),
         ("deferrals_used", True),

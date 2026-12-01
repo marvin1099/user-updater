@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from user_updater import coordinator as coordinator_module
 from user_updater.coordinator import TickAction, UpdateCoordinator
 from user_updater.policy import (
     TaskRetryPolicy,
@@ -28,6 +29,46 @@ def test_scheduled_update_waits_for_response_then_runs_without_a_reply(tmp_path:
     )
     assert coordinator.tick(NOW + timedelta(minutes=5)) is TickAction.RUN
     assert store.load().phase == "running"
+
+
+def test_disabling_automatic_personal_schedule_keeps_manual_prompt_available(
+    tmp_path: Path,
+) -> None:
+    raw = policy_to_mapping(load_policy())
+    raw["schedule"]["automatic_user_tools"] = False
+    policy = validate_policy_data(raw)
+    store = StateStore(tmp_path / "state.json")
+    coordinator = UpdateCoordinator(policy, store)
+
+    assert coordinator.prompt_is_due(NOW) is False
+    assert coordinator.tick(NOW) is TickAction.NOT_DUE
+    assert store.load().phase == "idle"
+
+    assert coordinator.schedule_prompt_now(NOW) is TickAction.WAITING_FOR_RESPONSE
+    assert store.load().phase == "awaiting_response"
+
+
+def test_only_successful_system_updates_recommend_reboot_until_the_next_boot(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(coordinator_module, "current_boot_id", lambda: "boot-a")
+    system_store = StateStore(tmp_path / "system.json")
+    system = UpdateCoordinator(load_policy(), system_store, task_id="system")
+
+    system.run_now(NOW)
+    system.complete(0, NOW)
+    assert system_store.load().reboot_recommended_boot_id == "boot-a"
+
+    # A later failed attempt must not discard an outstanding recommendation.
+    system.run_now(NOW + timedelta(minutes=10))
+    system.complete(1, NOW + timedelta(minutes=10))
+    assert system_store.load().reboot_recommended_boot_id == "boot-a"
+
+    user_store = StateStore(tmp_path / "user.json")
+    user = UpdateCoordinator(load_policy(), user_store, task_id="user-tools")
+    user.run_now(NOW)
+    user.complete(0, NOW)
+    assert user_store.load().reboot_recommended_boot_id is None
 
 
 def test_allowed_deferral_reschedules_and_shows_another_response_window(tmp_path: Path) -> None:

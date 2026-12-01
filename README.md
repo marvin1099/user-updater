@@ -57,6 +57,10 @@ This creates a `systemd --user` timer and a desktop entry. The user service mana
 | Personal tools | Thursday and Sunday at 18:00 local time | 5 minutes; no response means proceed |
 
 Schedules and response windows can be changed in **Admin settings** or **User settings**.
+User-only installs can turn off calendar-based personal-tool prompts without disabling manually
+scheduled prompts (including CLI requests), manual updates, or permitted deferrals. A
+postponement is persisted; if the computer is off when it is due, the updater resumes it on its
+next timer check.
 
 - **Internet:** the connection must be stable for 60 seconds before a prompt or update. The worker checks again before commands start; a pending response is kept while it waits.
 - **Rescheduling:** personal-tool delays default to 1, 4, or 24 hours, up to 48 hours total. System delays default to 24 hours and cannot pass the next system schedule. Administrators can disable or adjust either policy.
@@ -91,12 +95,21 @@ Run these as `user-updater <command>`:
 | Request a retry | `retry --system` (polkit) | `retry --user` |
 | Start system updates immediately | `run-now --system` (root only) | — |
 | Start personal-tool updates immediately | `run-user-tools-now --system` (root only; all active users) | `run-now --user` (this user's tools) |
+| Schedule a personal-tool prompt now | Admin settings | `schedule-prompt --user` |
 | Run one scheduler check | `tick --system` (normally systemd) | — |
 | Install or remove integration | `install --system`, `uninstall --system` | `install --user`, `uninstall --user` |
 
 Add `--output FILE` to export logs. Add `--purge` to uninstall to also remove the policy and saved state. Other useful commands are `user-updater doctor` and `user-updater demo`.
 
 `run-user-tools-now --system` starts personal-tool updates for every active local desktop user. It follows the administrator's tool allow-list and internet-stability settings.
+
+`schedule-prompt --user` creates a real prompt for this account without starting updates
+immediately. The response window and allowed delays apply; an overdue postponement resumes on
+the next timer check after the computer is back on.
+
+After a successful system update, the desktop client recommends a reboot and offers a
+**Reboot now** button. The recommendation clears on the next boot even if the computer is
+restarted outside the updater; personal-tool updates alone do not trigger it.
 
 ## Development
 

@@ -11,6 +11,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QPalette
 from PySide6.QtWidgets import QApplication, QCheckBox, QGroupBox, QLabel, QWidget
 
 from user_updater.gui import admin as admin_gui
+from user_updater.gui import window as window_gui
 from user_updater.gui.admin import AdminSettingsDialog
 from user_updater.gui.full_window import FullDetailsWindow
 from user_updater.gui.user_settings import UserSettingsDialog, save_user_settings_policy
@@ -57,6 +58,166 @@ def test_startup_hides_persisted_success_until_status_is_requested(tmp_path: Pat
 
     window.show_status()
     assert window.isVisible()
+    window.deleteLater()
+
+
+def test_system_success_recommends_reboot_until_the_boot_id_changes(
+    monkeypatch, tmp_path: Path
+) -> None:
+    app = _application()
+    monkeypatch.setattr(window_gui, "current_boot_id", lambda: "boot-a")
+    system_store = StateStore(tmp_path / "system.json")
+    user_store = StateStore(tmp_path / "user.json")
+    system_store.save(
+        UpdateState(
+            phase="succeeded",
+            run_id="system-run",
+            reboot_recommended_boot_id="boot-a",
+        )
+    )
+    user_store.save(UpdateState(phase="succeeded", run_id="user-run"))
+
+    window = UpdaterWindow(
+        load_policy(),
+        user_store,
+        tmp_path / "user-request.json",
+        start_timer=False,
+        system_state_store=system_store,
+    )
+    app.processEvents()
+
+    assert not window.isHidden()
+    assert window.heading.text() == "Update complete"
+    assert "Enabled updates completed successfully." in window.message.text()
+    assert "Reboot recommended." in window.message.text()
+    assert window.system_panel.status.text() == "System update: Succeeded"
+    assert window.user_panel.status.text() == "Your user tools: Succeeded"
+    assert window.reboot_button.isVisible()
+
+    reboot_requests: list[bool] = []
+    window.reboot_requested.connect(lambda: reboot_requests.append(True))
+    window.reboot_button.click()
+    assert reboot_requests == [True]
+
+    monkeypatch.setattr(window_gui, "current_boot_id", lambda: "boot-b")
+    window.refresh()
+    assert window.reboot_button.isHidden()
+    assert "Reboot recommended" not in window.message.text()
+    window.deleteLater()
+
+
+def test_dismissing_update_status_surfaces_reboot_reminder_until_explicitly_dismissed(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _application()
+    monkeypatch.setattr(window_gui, "current_boot_id", lambda: "boot-a")
+    system_store = StateStore(tmp_path / "system.json")
+    user_store = StateStore(tmp_path / "user.json")
+    system_store.save(
+        UpdateState(
+            phase="succeeded",
+            run_id="system-run",
+            reboot_recommended_boot_id="boot-a",
+        )
+    )
+
+    window = UpdaterWindow(
+        load_policy(),
+        user_store,
+        tmp_path / "user-request.json",
+        start_timer=False,
+        system_state_store=system_store,
+    )
+    assert not window.isHidden()
+
+    window.close()
+    window.refresh()
+    assert window.isVisible()
+    assert window.heading.text() == "Reboot recommended"
+    assert window.message.text() == (
+        "System updates succeeded. Restart the computer to finish applying them."
+    )
+    assert window.system_panel.isHidden()
+    assert window.user_panel.isHidden()
+    assert window.reboot_button.isVisible()
+    assert window.close_button.text() == "Dismiss reminder"
+
+    window.close_button.click()
+    window.refresh()
+    assert window.isHidden()
+    assert window.reboot_button.isHidden()
+
+    # Explicitly dismissing the reminder suppresses it through refreshes and
+    # manual status opens, but a new app instance should remind again.
+    window.refresh()
+    assert window.isHidden()
+    window.show_status()
+    assert window.isVisible()
+    assert "Reboot recommended" not in window.message.text()
+    assert window.reboot_button.isHidden()
+
+    restarted_window = UpdaterWindow(
+        load_policy(),
+        user_store,
+        tmp_path / "user-request.json",
+        start_timer=False,
+        system_state_store=system_store,
+    )
+    assert restarted_window.isVisible()
+    assert "Reboot recommended." in restarted_window.message.text()
+    assert restarted_window.reboot_button.isVisible()
+
+    window.deleteLater()
+    restarted_window.deleteLater()
+
+
+def test_terminal_auto_hide_surfaces_pending_reboot_reminder(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _application()
+    monkeypatch.setattr(window_gui, "current_boot_id", lambda: "boot-a")
+    system_store = StateStore(tmp_path / "system.json")
+    user_store = StateStore(tmp_path / "user.json")
+    system_store.save(
+        UpdateState(
+            phase="succeeded",
+            run_id="system-run",
+            reboot_recommended_boot_id="boot-a",
+        )
+    )
+
+    window = UpdaterWindow(
+        load_policy(),
+        user_store,
+        tmp_path / "user-request.json",
+        start_timer=False,
+        system_state_store=system_store,
+    )
+    window._hide_if_phase("succeeded", frozenset({("system", "system-run")}))
+
+    assert window.isVisible()
+    assert window.heading.text() == "Reboot recommended"
+    assert window.reboot_button.isVisible()
+    assert window.close_button.text() == "Dismiss reminder"
+
+    window.deleteLater()
+
+
+def test_successful_user_tools_alone_do_not_recommend_a_reboot(tmp_path: Path) -> None:
+    _application()
+    user_store = StateStore(tmp_path / "user.json")
+    user_store.save(UpdateState(phase="succeeded", run_id="user-run"))
+
+    window = UpdaterWindow(
+        load_policy(),
+        user_store,
+        tmp_path / "user-request.json",
+        start_timer=False,
+    )
+
+    assert window.heading.text() == "Update complete"
+    assert window.message.text() == "Enabled updates completed successfully."
+    assert window.reboot_button.isHidden()
     window.deleteLater()
 
 
@@ -411,6 +572,7 @@ def test_admin_settings_dialog_builds_a_valid_policy_mapping(tmp_path: Path) -> 
     dialog.user_day_checks["tue"].setChecked(True)
     dialog.user_tools_time.setTime(QTime(19, 30))
     dialog.run_user_tools.setChecked(False)
+    dialog.automatic_user_tools.setChecked(False)
     dialog.allow_custom_tools.setChecked(False)
     dialog.tool_checks["flatpak"].setChecked(False)
     dialog.system_automatic_retries.setValue(3)
@@ -450,6 +612,7 @@ def test_admin_settings_dialog_builds_a_valid_policy_mapping(tmp_path: Path) -> 
     mapping = dialog.policy_mapping()
 
     assert mapping["updates"]["run_user_tools"] is False
+    assert mapping["schedule"]["automatic_user_tools"] is False
     assert mapping["updates"]["allow_custom_user_tools"] is False
     assert "flatpak" not in mapping["updates"]["user_tools"]
     assert mapping["window"]["automatic_positioning"] is False
@@ -516,9 +679,9 @@ def test_user_settings_save_personal_options_without_changing_system_policy(
     dialog.automatic_retries.setValue(4)
     dialog.retry_delay_minutes.setValue(30)
     dialog.manual_retries.setValue(2)
-    dialog.run_user_tools.setChecked(False)
-    assert not dialog.run_user_now_button.isEnabled()
-    assert not dialog.test_prompt_button.isEnabled()
+    dialog.automatic_user_tools.setChecked(False)
+    assert dialog.run_user_now_button.isEnabled()
+    assert dialog.test_prompt_button.isEnabled()
     dialog.automatic_window_positioning.setChecked(False)
     updated = dialog.policy_from_controls()
 
@@ -534,7 +697,8 @@ def test_user_settings_save_personal_options_without_changing_system_policy(
     assert updated.retry.user_tools.automatic_attempts == 4
     assert updated.retry.user_tools.delay_minutes == 30
     assert updated.retry.user_tools.user_manual_attempts == 2
-    assert updated.updates.run_user_tools is False
+    assert updated.updates.run_user_tools is True
+    assert updated.schedule.automatic_user_tools is False
     assert updated.window.automatic_positioning is False
     assert updated.updates.run_system == policy.updates.run_system
     assert updated.schedule.days == policy.schedule.days

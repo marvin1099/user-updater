@@ -6,6 +6,7 @@ from datetime import datetime, time, timedelta
 from enum import StrEnum
 from uuid import uuid4
 
+from .boot import current_boot_id
 from .policy import Policy, TaskRetryPolicy
 from .requests import UserRequest
 from .rescheduling import available_reschedule_hours
@@ -57,6 +58,7 @@ class UpdateCoordinator:
                     retry_group_id=state.retry_group_id or state.run_id,
                     automatic_retries_used=state.automatic_retries_used,
                     manual_retries_used=state.manual_retries_used,
+                    reboot_recommended_boot_id=state.reboot_recommended_boot_id,
                     scheduled_for=state.scheduled_for,
                     next_scheduled_at=self._next_scheduled_at(now).isoformat(),
                     deferrals_used=state.deferrals_used,
@@ -98,6 +100,7 @@ class UpdateCoordinator:
                 retry_group_id=state.retry_group_id or state.run_id,
                 automatic_retries_used=state.automatic_retries_used,
                 manual_retries_used=state.manual_retries_used,
+                reboot_recommended_boot_id=state.reboot_recommended_boot_id,
                 scheduled_for=state.scheduled_for,
                 next_scheduled_at=state.next_scheduled_at,
                 response_deadline=(now + timedelta(minutes=self.response_minutes)).isoformat(),
@@ -123,6 +126,9 @@ class UpdateCoordinator:
                 )
                 self.state_store.save(state)
 
+        if self.task_id != "system" and not self.policy.schedule.automatic_user_tools:
+            return TickAction.NOT_DUE
+
         due_at = (
             _parse_datetime(state.next_scheduled_at, "next_scheduled_at")
             if state.next_scheduled_at
@@ -142,6 +148,7 @@ class UpdateCoordinator:
             phase="awaiting_response",
             run_id=new_run_id,
             retry_group_id=new_run_id,
+            reboot_recommended_boot_id=state.reboot_recommended_boot_id,
             scheduled_for=due_at.isoformat(),
             next_scheduled_at=due_at.isoformat(),
             response_deadline=(now + timedelta(minutes=self.response_minutes)).isoformat(),
@@ -166,6 +173,9 @@ class UpdateCoordinator:
             return False
         if state.phase == "deferred":
             return now >= _parse_datetime(state.deferred_until, "deferred_until")
+
+        if self.task_id != "system" and not self.policy.schedule.automatic_user_tools:
+            return False
 
         if (
             self.task_id != "system"
@@ -204,6 +214,7 @@ class UpdateCoordinator:
                 phase="running",
                 run_id=run_id,
                 retry_group_id=run_id,
+                reboot_recommended_boot_id=state.reboot_recommended_boot_id,
                 scheduled_for=now.isoformat(),
                 next_scheduled_at=state.next_scheduled_at,
                 started_at=now.isoformat(),
@@ -240,6 +251,7 @@ class UpdateCoordinator:
                 phase="awaiting_response",
                 run_id=run_id,
                 retry_group_id=run_id,
+                reboot_recommended_boot_id=state.reboot_recommended_boot_id,
                 scheduled_for=now.isoformat(),
                 next_scheduled_at=now.isoformat(),
                 response_deadline=(now + timedelta(minutes=self.response_minutes)).isoformat(),
@@ -274,6 +286,11 @@ class UpdateCoordinator:
                 automatic_retries_used=state.automatic_retries_used,
                 manual_retries_used=state.manual_retries_used,
                 retry_after=retry_after,
+                reboot_recommended_boot_id=(
+                    (current_boot_id() or state.reboot_recommended_boot_id)
+                    if self.task_id == "system" and success
+                    else state.reboot_recommended_boot_id
+                ),
                 scheduled_for=state.scheduled_for,
                 next_scheduled_at=self._next_scheduled_at(now).isoformat(),
                 deferrals_used=state.deferrals_used,
@@ -309,6 +326,7 @@ class UpdateCoordinator:
                 manual_retries_used=(
                     state.manual_retries_used if automatic else state.manual_retries_used + 1
                 ),
+                reboot_recommended_boot_id=state.reboot_recommended_boot_id,
                 retry_after=None,
                 scheduled_for=now.isoformat(),
                 next_scheduled_at=state.next_scheduled_at,
@@ -360,6 +378,7 @@ class UpdateCoordinator:
                     retry_group_id=state.retry_group_id or state.run_id,
                     automatic_retries_used=state.automatic_retries_used,
                     manual_retries_used=state.manual_retries_used,
+                    reboot_recommended_boot_id=state.reboot_recommended_boot_id,
                     scheduled_for=state.scheduled_for or state.next_scheduled_at or now.isoformat(),
                     next_scheduled_at=state.next_scheduled_at,
                     deferred_until=deferred_until.isoformat(),
@@ -388,6 +407,7 @@ class UpdateCoordinator:
                 retry_group_id=state.retry_group_id or state.run_id,
                 automatic_retries_used=state.automatic_retries_used,
                 manual_retries_used=state.manual_retries_used,
+                reboot_recommended_boot_id=state.reboot_recommended_boot_id,
                 scheduled_for=state.scheduled_for,
                 next_scheduled_at=state.next_scheduled_at,
                 deferrals_used=state.deferrals_used,

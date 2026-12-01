@@ -26,6 +26,7 @@ def test_default_policy_matches_product_defaults() -> None:
     assert policy.schedule.user_tools_days == ("thu", "sun")
     assert policy.schedule.user_tools_time == "18:00"
     assert policy.schedule.user_tools_response_minutes == 5
+    assert policy.schedule.automatic_user_tools is True
     assert policy.network.stable_seconds == 60
     assert policy.interaction.allow_deferral is True
     assert policy.interaction.allow_system_deferral is True
@@ -68,6 +69,21 @@ def test_network_stability_duration_defaults_to_one_minute_and_round_trips() -> 
 
     assert updated.network.stable_seconds == 120
     assert policy_to_mapping(updated)["network"]["stable_seconds"] == 120
+
+
+def test_automatic_personal_schedule_is_independent_and_legacy_opt_out_is_preserved() -> None:
+    raw = policy_to_mapping(load_policy())
+    raw["schedule"]["automatic_user_tools"] = False
+    policy = validate_policy_data(raw)
+
+    assert policy.schedule.automatic_user_tools is False
+    assert policy.updates.run_user_tools is True
+    assert policy_to_mapping(policy)["schedule"]["automatic_user_tools"] is False
+
+    legacy = validate_policy_data(
+        {"updates": {"run_system": False, "run_user_tools": False}}
+    )
+    assert legacy.schedule.automatic_user_tools is False
 
 
 @pytest.mark.parametrize("seconds", [0, 3601, True])

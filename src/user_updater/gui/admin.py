@@ -227,9 +227,14 @@ class AdminSettingsDialog(QDialog):
         )
         self.user_tools_time.setDisplayFormat("HH:mm")
         self.user_response = _spin(policy.schedule.user_tools_response_minutes, 1, 60)
+        self.automatic_user_tools = QCheckBox(
+            "Automatically schedule calendar-based personal-tool prompts"
+        )
+        self.automatic_user_tools.setChecked(policy.schedule.automatic_user_tools)
         user_form.addRow("Days", user_days_widget)
         user_form.addRow("Local start time", self.user_tools_time)
         user_form.addRow("Response window (minutes)", self.user_response)
+        user_form.addRow(self.automatic_user_tools)
         user_note = QLabel(
             "Missed runs are coalesced and start once when that user next has a desktop session."
         )
@@ -528,6 +533,7 @@ class AdminSettingsDialog(QDialog):
                 user_tools_days=selected_user_days,
                 user_tools_time=self.user_tools_time.time().toString("HH:mm"),
                 user_tools_response_minutes=self.user_response.value(),
+                automatic_user_tools=self.automatic_user_tools.isChecked(),
             ),
             network=replace(
                 self.policy.network,

@@ -28,6 +28,39 @@ def schedule_personal_prompt(parent: QWidget) -> None:
     )
 
 
+def request_system_reboot(parent: QWidget) -> None:
+    """Ask for confirmation, then request a normal systemd/logind reboot."""
+    answer = QMessageBox.question(
+        parent,
+        "Reboot computer?",
+        "System updates succeeded. Save your work before rebooting.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+        QMessageBox.StandardButton.Cancel,
+    )
+    if answer != QMessageBox.StandardButton.Yes:
+        return
+
+    process = QProcess(parent)
+    process.setProgram("systemctl")
+    process.setArguments(["reboot"])
+
+    def finished(exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
+        if exit_code != 0:
+            error = bytes(process.readAllStandardError()).decode(errors="replace").strip()
+            QMessageBox.warning(
+                parent,
+                "Could not reboot",
+                error or f"systemctl reboot exited with status {exit_code}.",
+            )
+        process.deleteLater()
+
+    process.finished.connect(finished)
+    process.start()
+    if not process.waitForStarted(3000):
+        QMessageBox.warning(parent, "Could not reboot", process.errorString())
+        process.deleteLater()
+
+
 def _start_user_command(parent: QWidget, arguments: list[str], status: str) -> None:
     executable = Path(sys.argv[0])
     if not executable.is_absolute():

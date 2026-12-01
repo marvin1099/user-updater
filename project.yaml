@@ -9,6 +9,7 @@ schedule:
   user_tools_days: [thu, sun]
   user_tools_time: "18:00"
   user_tools_response_minutes: 5
+  automatic_user_tools: true
   check_interval_minutes: 1
 
 network:

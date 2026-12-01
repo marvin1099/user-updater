@@ -46,9 +46,16 @@ class UserSettingsDialog(QDialog):
 
         content = QWidget(self)
         form = QFormLayout(content)
-        self.run_user_tools = QCheckBox("Enable automatic personal-tool updates")
-        self.run_user_tools.setChecked(policy.updates.run_user_tools)
-        form.addRow(self.run_user_tools)
+        self.automatic_user_tools = QCheckBox(
+            "Enable calendar-based personal-tool scheduling"
+        )
+        self.automatic_user_tools.setChecked(policy.schedule.automatic_user_tools)
+        self.automatic_user_tools.setToolTip(
+            "When disabled, calendar-based prompts stop. Prompts scheduled manually, including "
+            "from the CLI, still use the normal response window and allowed deferrals. You can "
+            "also start personal-tool updates manually."
+        )
+        form.addRow(self.automatic_user_tools)
 
         schedule_group = QGroupBox("Personal-tool schedule", content)
         schedule_form = QFormLayout(schedule_group)
@@ -122,10 +129,10 @@ class UserSettingsDialog(QDialog):
         form.addRow("Window positioning", self.automatic_window_positioning)
 
         note = QLabel(
-            "Times use this computer's local timezone. Missed runs are coalesced and run "
-            "when you next have a desktop session. Choose enabled tools and custom scripts "
-            "from Full details. Save settings before using the action buttons; they use the "
-            "saved policy."
+            "Times use this computer's local timezone. Missed scheduled prompts and postponed "
+            "updates are picked up when the updater checks again after the computer is off. "
+            "Choose enabled tools and custom scripts from Full details. Save settings before "
+            "using the action buttons; they use the saved policy."
         )
         note.setWordWrap(True)
         form.addRow(note)
@@ -139,18 +146,16 @@ class UserSettingsDialog(QDialog):
         self.run_user_now_button.setToolTip(
             "Bypass the schedule and response window. Updates still wait for stable internet."
         )
-        self.run_user_now_button.setEnabled(policy.updates.run_user_tools)
+        self.run_user_now_button.setEnabled(True)
         self.run_user_now_button.clicked.connect(self.run_user_now_requested.emit)
-        self.test_prompt_button = QPushButton("Test: show update prompt now")
+        self.test_prompt_button = QPushButton("Schedule personal-tool prompt now")
         self.test_prompt_button.setObjectName("scheduleUserPromptNow")
         self.test_prompt_button.setToolTip(
-            "Creates a real update prompt now. Stable internet is required before it appears; "
-            "the normal response window still applies and updates run if not rescheduled."
+            "Creates a real update prompt now. You can choose any permitted delay; the prompt "
+            "resumes when due, including after the computer was off. Updates start after the "
+            "response window unless rescheduled again."
         )
-        self.test_prompt_button.setEnabled(policy.updates.run_user_tools)
         self.test_prompt_button.clicked.connect(self.schedule_user_prompt_requested.emit)
-        self.run_user_tools.toggled.connect(self.run_user_now_button.setEnabled)
-        self.run_user_tools.toggled.connect(self.test_prompt_button.setEnabled)
         action_buttons = QHBoxLayout()
         action_buttons.addWidget(self.run_user_now_button)
         action_buttons.addWidget(self.test_prompt_button)
@@ -184,6 +189,7 @@ class UserSettingsDialog(QDialog):
                 user_tools_days=days,
                 user_tools_time=self.start_time.time().toString("HH:mm"),
                 user_tools_response_minutes=self.response_minutes.value(),
+                automatic_user_tools=self.automatic_user_tools.isChecked(),
             ),
             network=replace(
                 self.policy.network,
@@ -197,7 +203,7 @@ class UserSettingsDialog(QDialog):
             ),
             updates=replace(
                 self.policy.updates,
-                run_user_tools=self.run_user_tools.isChecked(),
+                run_user_tools=True,
             ),
             retry=replace(
                 self.policy.retry,

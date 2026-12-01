@@ -278,7 +278,7 @@ def _tick(system_mode: bool) -> int:
         )
 
     desktop_users: list[DesktopUser] = []
-    if policy.updates.run_user_tools:
+    if policy.updates.run_user_tools or not system_mode:
         desktop_users = detect_graphical_users() if system_mode else [_current_desktop_user()]
     if desktop_users:
         for user in desktop_users:
@@ -348,25 +348,30 @@ def _tick(system_mode: bool) -> int:
             )
 
     if not jobs:
-        logger.info("No update tasks are enabled or due for a logged-in user.")
+        logger.debug("No update tasks are enabled or due for a logged-in user.")
         return 0
 
     failed = False
+    previous_states = {
+        name: state_store.load() for name, _service, state_store in jobs
+    }
     with ThreadPoolExecutor(max_workers=min(16, len(jobs))) as pool:
         futures = {
-            pool.submit(service.tick): (name, state_store) for name, service, state_store in jobs
+            pool.submit(service.tick): (name, state_store, previous_states[name])
+            for name, service, state_store in jobs
         }
         for future in as_completed(futures):
-            name, state_store = futures[future]
+            name, state_store, previous_state = futures[future]
             action = future.result()
             state = state_store.load()
-            logger.info(
-                "task=%s scheduler=%s phase=%s message=%s",
-                name,
-                action.value,
-                state.phase,
-                state.message,
-            )
+            if state != previous_state:
+                logger.info(
+                    "task=%s scheduler=%s phase=%s message=%s",
+                    name,
+                    action.value,
+                    state.phase,
+                    state.message,
+                )
             failed = failed or action is TickAction.RECOVERED_INTERRUPTED_RUN
             failed = failed or (state.phase == "failed" and state.returncode not in (None, 0))
     return int(failed)
@@ -567,8 +572,6 @@ def _current_user_update_service() -> tuple[int, StateStore, UpdateService]:
         raise ValueError("personal-tool actions must be requested by the owning user")
     paths = user_paths()
     policy = load_policy(paths.policy if paths.policy.exists() else None)
-    if not policy.updates.run_user_tools:
-        raise ValueError("personal-tool updates are disabled by user settings")
     logger = configure_logging(paths.log_file, private=True)
     user = _current_desktop_user()
     user_policy = _user_policy_for(user, policy, logger)
@@ -776,8 +779,6 @@ def _retry_user() -> int:
 
     paths = user_paths()
     policy = load_policy(paths.policy if paths.policy.exists() else None)
-    if not policy.updates.run_user_tools:
-        raise ValueError("personal tool updates are disabled by policy")
     state = StateStore(paths.state, file_mode=0o600).load()
     if state.phase != "failed" or state.run_id is None:
         raise ValueError("only a failed personal-tool update can be retried")
@@ -822,6 +823,7 @@ def _user_policy_for(user: DesktopUser, policy, logger):
         updates=dataclasses.replace(
             policy.updates,
             run_system=False,
+            run_user_tools=True,
             user_tools=selected_tools,
             allow_custom_user_tools=custom_tools_enabled,
         ),

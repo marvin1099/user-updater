@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +23,13 @@ from user_updater.tool_preferences import UserToolPreferenceStore
 
 
 class _Logger:
-    def info(self, *_args: object) -> None:
+    def __init__(self) -> None:
+        self.records: list[tuple[object, ...]] = []
+
+    def info(self, *args: object) -> None:
+        self.records.append(args)
+
+    def debug(self, *_args: object) -> None:
         pass
 
 
@@ -139,6 +146,12 @@ def test_user_schedule_prompt_now_queues_a_prompt_not_an_update(
         log_file=tmp_path / "updater.log",
     )
     observed: dict[str, object] = {}
+    policy = load_policy()
+    policy = replace(
+        policy,
+        schedule=replace(policy.schedule, automatic_user_tools=False),
+        updates=replace(policy.updates, run_user_tools=False),
+    )
 
     class PromptService:
         def __init__(self, policy, state_store, workflow, **kwargs) -> None:
@@ -151,7 +164,7 @@ def test_user_schedule_prompt_now_queues_a_prompt_not_an_update(
 
     monkeypatch.setattr(cli.os, "geteuid", lambda: 12345)
     monkeypatch.setattr(cli, "user_paths", lambda: paths)
-    monkeypatch.setattr(cli, "load_policy", lambda _path=None: load_policy())
+    monkeypatch.setattr(cli, "load_policy", lambda _path=None: policy)
     monkeypatch.setattr(cli, "configure_logging", lambda *_args, **_kwargs: _Logger())
     monkeypatch.setattr(cli, "_current_desktop_user", lambda: user)
     monkeypatch.setattr(cli, "UpdateService", PromptService)
@@ -163,6 +176,7 @@ def test_user_schedule_prompt_now_queues_a_prompt_not_an_update(
     assert result == 0
     assert workflow.policy.updates.run_system is False
     assert workflow.policy.updates.run_user_tools is True
+    assert workflow.policy.schedule.automatic_user_tools is False
     assert kwargs["task_id"] == "user-tools"
     assert kwargs["internet_gate"].stable_seconds == 60
     assert "after internet has been stable for 60 seconds" in capsys.readouterr().out
@@ -187,6 +201,7 @@ def test_system_and_per_user_jobs_are_independent_and_tick_in_parallel(
     barrier = threading.Barrier(3)
     observed: list[tuple[Path, Path | None]] = []
     private_store_settings: list[tuple[int, int | None, int | None, int, bool]] = []
+    logger = _Logger()
 
     class ParallelService:
         def __init__(self, _policy, state_store, _workflow, **kwargs) -> None:
@@ -211,7 +226,7 @@ def test_system_and_per_user_jobs_are_independent_and_tick_in_parallel(
 
     monkeypatch.setattr(cli, "system_paths", lambda: paths)
     monkeypatch.setattr(cli, "load_policy", lambda _path=None: load_policy())
-    monkeypatch.setattr(cli, "configure_logging", lambda *_args, **_kwargs: _Logger())
+    monkeypatch.setattr(cli, "configure_logging", lambda *_args, **_kwargs: logger)
     monkeypatch.setattr(cli, "_require_root", lambda _action: None)
     monkeypatch.setattr(cli, "detect_graphical_users", lambda: users)
     monkeypatch.setattr(cli, "UpdateService", ParallelService)
@@ -224,6 +239,53 @@ def test_system_and_per_user_jobs_are_independent_and_tick_in_parallel(
         (0o400, 1001, 1001, 0o400, False),
         (0o400, 1002, 1002, 0o400, False),
     ]
+    assert logger.records == []
+
+
+def test_tick_logs_status_when_a_task_state_changes(monkeypatch, tmp_path: Path) -> None:
+    home = tmp_path / "marvin"
+    home.mkdir()
+    user = DesktopUser("marvin", os.getuid(), os.getgid(), home, tmp_path / "runtime")
+    paths = AppPaths(
+        policy=tmp_path / "project.yaml",
+        state=tmp_path / "user-tools.json",
+        user_state_dir=tmp_path / "users",
+        builder_home=tmp_path / "builders",
+        sudoers=tmp_path / "sudoers",
+        request=tmp_path / "request.json",
+        log_file=tmp_path / "updater.log",
+    )
+    logger = _Logger()
+
+    class PromptService:
+        def __init__(self, _policy, state_store, _workflow, **_kwargs) -> None:
+            self.state_store = state_store
+
+        def tick(self) -> TickAction:
+            self.state_store.save(
+                UpdateState(
+                    phase="awaiting_response",
+                    run_id="prompt-run",
+                    response_deadline=datetime.now().astimezone().isoformat(),
+                    message="An update prompt was scheduled.",
+                )
+            )
+            return TickAction.WAITING_FOR_RESPONSE
+
+    monkeypatch.setattr(cli, "user_paths", lambda: paths)
+    monkeypatch.setattr(cli, "load_policy", lambda _path=None: load_policy())
+    monkeypatch.setattr(cli, "configure_logging", lambda *_args, **_kwargs: logger)
+    monkeypatch.setattr(cli, "_current_desktop_user", lambda: user)
+    monkeypatch.setattr(cli, "UpdateService", PromptService)
+
+    assert cli._tick(system_mode=False) == 0
+
+    assert len(logger.records) == 1
+    assert logger.records[0][1:4] == (
+        "user-tools:marvin",
+        "waiting_for_response",
+        "awaiting_response",
+    )
 
 
 def test_system_install_persists_the_canonical_executable_path(
