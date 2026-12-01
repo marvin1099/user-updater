@@ -50,7 +50,8 @@ def test_system_install_creates_admin_policy_service_timer_and_global_autostart(
         polkit_action_file=tmp_path / "polkit" / "org.userupdater.policy",
     )
     systemd = FakeSystemd()
-    installer = SystemInstaller(paths, systemd=systemd)
+    messages: list[str] = []
+    installer = SystemInstaller(paths, systemd=systemd, on_log=messages.append)
 
     installer.install()
 
@@ -79,6 +80,9 @@ def test_system_install_creates_admin_policy_service_timer_and_global_autostart(
     assert paths.log_file.parent.is_dir()
     assert paths.log_file.parent.stat().st_mode & 0o777 == 0o755
     assert systemd.calls[-1] == ["enable", "--now", "user-updater.timer"]
+    assert "Wrote systemd timer unit user-updater.timer." in messages
+    assert "Enabling and starting systemd timer user-updater.timer." in messages
+    assert "Systemd timer user-updater.timer is enabled and started." in messages
 
 
 def test_system_install_migrates_legacy_underscore_directories(tmp_path: Path) -> None:
@@ -123,7 +127,8 @@ def test_system_reinstall_preserves_admin_policy_and_uninstall_preserves_data(
         polkit_action_file=tmp_path / "polkit" / "org.userupdater.policy",
     )
     systemd = FakeSystemd()
-    installer = SystemInstaller(paths, systemd=systemd)
+    messages: list[str] = []
+    installer = SystemInstaller(paths, systemd=systemd, on_log=messages.append)
     paths.policy_file.parent.mkdir(parents=True)
     paths.policy_file.write_text(
         "version: 1\ninteraction:\n  allow_deferral: false\n", encoding="utf-8"
@@ -139,6 +144,9 @@ def test_system_reinstall_preserves_admin_policy_and_uninstall_preserves_data(
     assert not (paths.unit_dir / "user-updater.service").exists()
     assert not (paths.autostart_dir / "user-updater.desktop").exists()
     assert not paths.polkit_action_file.exists()
+    assert "Requesting stop of systemd timer user-updater.timer." in messages
+    assert "Removed systemd timer unit user-updater.timer." in messages
+    assert "Requesting systemd manager configuration reload." in messages
 
 
 def test_system_install_restricts_existing_per_user_state_and_history(
@@ -176,7 +184,8 @@ def test_user_install_defaults_to_user_tools_only(tmp_path: Path) -> None:
         executable=Path("/home/alice/.local/bin/user-updater"),
     )
     systemd = FakeSystemd()
-    UserInstaller(paths, systemd=systemd).install()
+    messages: list[str] = []
+    UserInstaller(paths, systemd=systemd, on_log=messages.append).install()
 
     policy = load_policy(paths.policy_file)
     service = paths.unit_dir / "user-updater.service"
@@ -187,6 +196,39 @@ def test_user_install_defaults_to_user_tools_only(tmp_path: Path) -> None:
     assert "tick --user" in service.read_text(encoding="utf-8")
     assert "gui --user" in autostart.read_text(encoding="utf-8")
     assert "Icon=system-software-update" in autostart.read_text(encoding="utf-8")
+    assert "Wrote user systemd timer unit user-updater.timer." in messages
+    assert "Enabling and starting user systemd timer user-updater.timer." in messages
+    assert "User systemd timer user-updater.timer is enabled and started." in messages
+
+
+def test_user_uninstall_logs_timer_and_desktop_cleanup_steps(tmp_path: Path) -> None:
+    paths = UserInstallPaths(
+        home=tmp_path / "alice",
+        executable=Path("/home/alice/.local/bin/user-updater"),
+    )
+    service = paths.unit_dir / "user-updater.service"
+    timer = paths.unit_dir / "user-updater.timer"
+    desktop = paths.autostart_dir / "user-updater.desktop"
+    for path in (service, timer, desktop):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("test", encoding="utf-8")
+    systemd = FakeSystemd()
+    messages: list[str] = []
+
+    UserInstaller(paths, systemd=systemd, on_log=messages.append).uninstall()
+
+    assert not service.exists()
+    assert not timer.exists()
+    assert not desktop.exists()
+    assert "Requesting stop of user systemd timer user-updater.timer." in messages
+    assert "Requesting disable of user systemd timer user-updater.timer." in messages
+    assert "Removed user systemd timer unit user-updater.timer." in messages
+    assert "Removed the user desktop autostart entry." in messages
+    assert systemd.calls == [
+        ["--user", "stop", "user-updater.timer", "check=False"],
+        ["--user", "disable", "user-updater.timer", "check=False"],
+        ["--user", "daemon-reload", "check=False"],
+    ]
 
 
 def test_user_install_migrates_legacy_user_data_directories(tmp_path: Path) -> None:

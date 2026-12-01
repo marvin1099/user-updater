@@ -7,7 +7,7 @@ import pwd
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -21,6 +21,10 @@ from .state import StateStore
 
 class SystemdAdapter(Protocol):
     def run(self, arguments: Sequence[str], *, check: bool = True) -> None: ...
+
+
+def _ignore_log(_message: str) -> None:
+    pass
 
 
 class LinuxSystemdAdapter:
@@ -80,9 +84,11 @@ class SystemInstaller:
         self,
         paths: InstallPaths | None = None,
         systemd: SystemdAdapter | None = None,
+        on_log: Callable[[str], None] | None = None,
     ) -> None:
         self.paths = paths or InstallPaths()
         self.systemd = systemd or LinuxSystemdAdapter()
+        self.on_log = on_log or _ignore_log
 
     def install(self) -> None:
         paths = self.paths
@@ -93,9 +99,14 @@ class SystemInstaller:
         if paths.state_dir == Path("/var/lib/user-updater"):
             legacy_state_dir = legacy_state_dir or Path("/var/lib/user_updater")
         if legacy_policy_dir is not None:
+            if legacy_policy_dir.exists() or legacy_policy_dir.is_symlink():
+                self.on_log("Migrating the legacy system policy directory.")
             migrate_legacy_directory(legacy_policy_dir, paths.policy_file.parent)
         if legacy_state_dir is not None:
+            if legacy_state_dir.exists() or legacy_state_dir.is_symlink():
+                self.on_log("Migrating the legacy system state directory.")
             migrate_legacy_directory(legacy_state_dir, paths.state_dir)
+        self.on_log("Preparing system-wide state directories and permissions.")
         paths.policy_file.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         ensure_hook_directories(paths.policy_file.parent / "scripts")
         paths.state_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -125,6 +136,9 @@ class SystemInstaller:
         paths.log_file.parent.chmod(0o755)
         if not paths.policy_file.exists():
             _atomic_write(paths.policy_file, default_policy_text(), 0o644)
+            self.on_log("Created the default system administrator policy.")
+        else:
+            self.on_log("Preserved the existing system administrator policy.")
         policy = load_policy(paths.policy_file)
         paths.unit_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
         paths.autostart_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -133,34 +147,50 @@ class SystemInstaller:
             _system_service_unit(paths.executable),
             0o644,
         )
+        self.on_log("Wrote systemd service unit user-updater.service.")
         _atomic_write(
             paths.unit_dir / "user-updater.timer",
             _timer_unit(policy.schedule.check_interval_minutes),
             0o644,
         )
+        self.on_log("Wrote systemd timer unit user-updater.timer.")
         _atomic_write(
             paths.autostart_dir / "user-updater.desktop",
             _desktop_entry(paths.executable, "gui", "--system"),
             0o644,
         )
+        self.on_log("Wrote the all-user desktop autostart entry.")
         _atomic_write(
             paths.polkit_action_file,
             _admin_polkit_action(paths.admin_helper),
             0o644,
         )
+        self.on_log("Wrote the administrator polkit policy.")
+        self.on_log("Reloading the systemd manager configuration.")
         self.systemd.run(["daemon-reload"])
+        self.on_log("Enabling and starting systemd timer user-updater.timer.")
         self.systemd.run(["enable", "--now", "user-updater.timer"])
+        self.on_log("Systemd timer user-updater.timer is enabled and started.")
 
     def uninstall(self, purge: bool = False) -> None:
+        self.on_log("Requesting stop of systemd timer user-updater.timer.")
         self.systemd.run(["stop", "user-updater.timer"], check=False)
+        self.on_log("Requesting stop of systemd service user-updater.service.")
         self.systemd.run(["stop", "user-updater.service"], check=False)
+        self.on_log("Requesting disable of systemd timer user-updater.timer.")
         self.systemd.run(["disable", "user-updater.timer"], check=False)
         (self.paths.unit_dir / "user-updater.service").unlink(missing_ok=True)
+        self.on_log("Removed systemd service unit user-updater.service.")
         (self.paths.unit_dir / "user-updater.timer").unlink(missing_ok=True)
+        self.on_log("Removed systemd timer unit user-updater.timer.")
         (self.paths.autostart_dir / "user-updater.desktop").unlink(missing_ok=True)
+        self.on_log("Removed the all-user desktop autostart entry.")
         self.paths.polkit_action_file.unlink(missing_ok=True)
+        self.on_log("Removed the administrator polkit policy.")
+        self.on_log("Requesting systemd manager configuration reload.")
         self.systemd.run(["daemon-reload"], check=False)
         if purge:
+            self.on_log("Purging system state and administrator policy.")
             shutil.rmtree(self.paths.state_dir, ignore_errors=True)
             shutil.rmtree(self.paths.log_file.parent, ignore_errors=True)
             self.paths.policy_file.unlink(missing_ok=True)
@@ -173,17 +203,24 @@ class UserInstaller:
         self,
         paths: UserInstallPaths,
         systemd: SystemdAdapter | None = None,
+        on_log: Callable[[str], None] | None = None,
     ) -> None:
         self.paths = paths
         self.systemd = systemd or LinuxSystemdAdapter()
+        self.on_log = on_log or _ignore_log
 
     def install(self) -> None:
         paths = self.paths
+        self.on_log("Checking for and migrating legacy user updater data.")
         migrate_user_data_dirs(paths.home, owner_uid=os.getuid())
+        self.on_log("Preparing private user configuration and state directories.")
         paths.policy_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         paths.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not paths.policy_file.exists():
             _atomic_write(paths.policy_file, default_policy_text(user_mode=True), 0o600)
+            self.on_log("Created the default user updater policy.")
+        else:
+            self.on_log("Preserved the existing user updater policy.")
         policy = load_policy(paths.policy_file)
         if policy.updates.run_system:
             raise ValueError("user-mode policy cannot enable machine-wide updates")
@@ -194,27 +231,40 @@ class UserInstaller:
             _user_service_unit(paths.executable),
             0o600,
         )
+        self.on_log("Wrote user systemd service unit user-updater.service.")
         _atomic_write(
             paths.unit_dir / "user-updater.timer",
             _timer_unit(policy.schedule.check_interval_minutes, user=True),
             0o600,
         )
+        self.on_log("Wrote user systemd timer unit user-updater.timer.")
         _atomic_write(
             paths.autostart_dir / "user-updater.desktop",
             _desktop_entry(paths.executable, "gui", "--user"),
             0o600,
         )
+        self.on_log("Wrote the user desktop autostart entry.")
+        self.on_log("Reloading the user systemd manager configuration.")
         self.systemd.run(["--user", "daemon-reload"])
+        self.on_log("Enabling and starting user systemd timer user-updater.timer.")
         self.systemd.run(["--user", "enable", "--now", "user-updater.timer"])
+        self.on_log("User systemd timer user-updater.timer is enabled and started.")
 
     def uninstall(self, purge: bool = False) -> None:
+        self.on_log("Requesting stop of user systemd timer user-updater.timer.")
         self.systemd.run(["--user", "stop", "user-updater.timer"], check=False)
+        self.on_log("Requesting disable of user systemd timer user-updater.timer.")
         self.systemd.run(["--user", "disable", "user-updater.timer"], check=False)
         (self.paths.unit_dir / "user-updater.service").unlink(missing_ok=True)
+        self.on_log("Removed user systemd service unit user-updater.service.")
         (self.paths.unit_dir / "user-updater.timer").unlink(missing_ok=True)
+        self.on_log("Removed user systemd timer unit user-updater.timer.")
         (self.paths.autostart_dir / "user-updater.desktop").unlink(missing_ok=True)
+        self.on_log("Removed the user desktop autostart entry.")
+        self.on_log("Requesting user systemd manager configuration reload.")
         self.systemd.run(["--user", "daemon-reload"], check=False)
         if purge:
+            self.on_log("Purging user updater state and policy.")
             shutil.rmtree(self.paths.state_dir, ignore_errors=True)
             self.paths.policy_file.unlink(missing_ok=True)
 

@@ -210,13 +210,13 @@ def _install(system_mode: bool) -> int:
         _require_trusted_system_install(executable)
         logger = configure_logging(system_paths().log_file)
         scope = "system"
-        installer = SystemInstaller(InstallPaths(executable=executable))
+        installer = SystemInstaller(InstallPaths(executable=executable), on_log=logger.info)
     else:
         home = Path.home()
         user_paths = UserInstallPaths(home=home, executable=executable)
         logger = configure_logging(user_paths.state_dir / "updater.log", private=True)
         scope = "user"
-        installer = UserInstaller(user_paths)
+        installer = UserInstaller(user_paths, on_log=logger.info)
 
     logger.info("%s installation started.", scope)
     try:
@@ -238,12 +238,12 @@ def _uninstall(system_mode: bool, purge: bool) -> int:
         _require_root("machine-wide uninstall")
         logger = configure_logging(system_paths().log_file)
         scope = "system"
-        installer = SystemInstaller()
+        installer = SystemInstaller(on_log=logger.info)
     else:
         user_paths = UserInstallPaths(Path.home(), _executable_path())
         logger = configure_logging(user_paths.state_dir / "updater.log", private=True)
         scope = "user"
-        installer = UserInstaller(user_paths)
+        installer = UserInstaller(user_paths, on_log=logger.info)
 
     logger.info("%s uninstallation started (purge=%s).", scope, purge)
     try:

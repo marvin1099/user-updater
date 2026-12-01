@@ -304,11 +304,12 @@ def test_system_install_persists_the_canonical_executable_path(
     logger = _Logger()
 
     class Installer:
-        def __init__(self, paths) -> None:
+        def __init__(self, paths, *, on_log) -> None:
             installed.append(paths.executable)
+            self.on_log = on_log
 
         def install(self) -> None:
-            pass
+            self.on_log("Wrote systemd timer unit user-updater.timer.")
 
     monkeypatch.setattr(cli, "_executable_path", lambda: symlink)
     monkeypatch.setattr(cli, "_require_root", lambda _action: None)
@@ -322,6 +323,7 @@ def test_system_install_persists_the_canonical_executable_path(
     assert installed == [target.resolve()]
     assert logger.records == [
         ("%s installation started.", "system"),
+        ("Wrote systemd timer unit user-updater.timer.",),
         ("%s installation completed.", "system"),
     ]
 
@@ -335,11 +337,12 @@ def test_user_install_logs_to_private_user_log(monkeypatch, tmp_path: Path) -> N
     installed: list[object] = []
 
     class Installer:
-        def __init__(self, paths) -> None:
+        def __init__(self, paths, *, on_log) -> None:
             installed.append(paths)
+            self.on_log = on_log
 
         def install(self) -> None:
-            pass
+            self.on_log("Enabled and started user systemd timer user-updater.timer.")
 
     def configure(log_file: Path, **kwargs: object) -> _Logger:
         configured.append((log_file, kwargs))
@@ -358,6 +361,7 @@ def test_user_install_logs_to_private_user_log(monkeypatch, tmp_path: Path) -> N
     assert len(installed) == 1
     assert logger.records == [
         ("%s installation started.", "user"),
+        ("Enabled and started user systemd timer user-updater.timer.",),
         ("%s installation completed.", "user"),
     ]
 
@@ -382,11 +386,12 @@ def test_uninstall_logs_action_for_each_scope(
     uninstalled: list[bool] = []
 
     class Installer:
-        def __init__(self, *_args) -> None:
-            pass
+        def __init__(self, *_args, on_log, **_kwargs) -> None:
+            self.on_log = on_log
 
         def uninstall(self, *, purge: bool) -> None:
             uninstalled.append(purge)
+            self.on_log("Removed systemd timer unit user-updater.timer.")
 
     def configure(*args: object, **kwargs: object) -> _Logger:
         log_calls.append((args, kwargs))
@@ -408,6 +413,7 @@ def test_uninstall_logs_action_for_each_scope(
     assert uninstalled == [True]
     assert logger.records == [
         ("%s uninstallation started (purge=%s).", scope, True),
+        ("Removed systemd timer unit user-updater.timer.",),
         ("%s uninstallation completed (purge=%s).", scope, True),
     ]
     if system_mode:
