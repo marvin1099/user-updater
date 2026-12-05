@@ -267,7 +267,7 @@ class UpdaterWindow(QWidget):
         )
         self.setAutoFillBackground(True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setFixedWidth(540)
+        self.setMinimumWidth(540)
 
         self.heading = QLabel("System updater" if self.system_state_store else "User updater")
         self.heading.setObjectName("heading")
@@ -653,7 +653,22 @@ class UpdaterWindow(QWidget):
         layout = self.layout()
         layout.activate()
         self.setMinimumHeight(0)
-        self.resize(self.width(), layout.minimumSize().height())
+        needed_width = max(
+            self.width(),
+            layout.minimumSize().width(),
+            self.minimumSizeHint().width(),
+        )
+        screen = self.screen()
+        if screen is not None:
+            needed_width = min(needed_width, screen.availableGeometry().width())
+        if needed_width != self.width():
+            self.resize(needed_width, self.height())
+            layout.activate()
+        wrapped_height = layout.heightForWidth(self.width())
+        height = layout.minimumSize().height()
+        if wrapped_height > 0:
+            height = max(height, wrapped_height)
+        self.resize(self.width(), max(1, height))
 
     def _hide_if_phase(
         self,

@@ -313,6 +313,57 @@ def test_pending_window_offers_only_admin_allowed_reschedule_and_update_now(
     window.deleteLater()
 
 
+def test_window_grows_height_for_wrapped_message_text(tmp_path: Path) -> None:
+    app = _application()
+    store = StateStore(tmp_path / "state.json")
+    store.save(
+        UpdateState(
+            phase="awaiting_response",
+            run_id="run-wrap",
+            response_deadline=(datetime.now().astimezone() + timedelta(minutes=5)).isoformat(),
+            message=(
+                "Respond to each scheduled task below. No response means the update will "
+                "begin automatically after the response window ends."
+            ),
+        )
+    )
+    window = UpdaterWindow(load_policy(), store, tmp_path / "request.json", start_timer=False)
+    app.processEvents()
+
+    layout = window.layout()
+    needed_height = max(
+        layout.minimumSize().height(),
+        layout.heightForWidth(window.width()),
+    )
+    assert window.height() >= needed_height
+    assert window.message.height() >= window.message.heightForWidth(window.message.width())
+    window.deleteLater()
+
+
+def test_window_widens_when_status_row_needs_more_space(tmp_path: Path) -> None:
+    app = _application()
+    store = StateStore(tmp_path / "state.json")
+    store.save(
+        UpdateState(
+            phase="awaiting_response",
+            run_id="run-wide",
+            response_deadline=(datetime.now().astimezone() + timedelta(minutes=5)).isoformat(),
+            message="Scheduled update is waiting for your response.",
+        )
+    )
+    window = UpdaterWindow(load_policy(), store, tmp_path / "request.json", start_timer=False)
+    countdown_font = window.user_panel.countdown.font()
+    countdown_font.setPointSize(countdown_font.pointSize() + 6)
+    window.user_panel.countdown.setFont(countdown_font)
+    app.processEvents()
+    window.refresh()
+
+    assert window.width() > 540
+    assert window.user_panel.countdown.width() >= window.user_panel.countdown.sizeHint().width()
+    assert window.user_panel.countdown.x() + window.user_panel.countdown.width() <= window.width()
+    window.deleteLater()
+
+
 def test_user_reschedule_choices_shrink_to_fit_the_remaining_time(tmp_path: Path) -> None:
     _application()
     now = datetime.now().astimezone()

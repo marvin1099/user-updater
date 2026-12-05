@@ -80,6 +80,33 @@ def test_pip_user_updates_parse_json_without_jq(tmp_path: Path) -> None:
     assert result[0].returncode == 0
 
 
+def test_missing_pip_module_is_skipped_instead_of_failing_the_run(tmp_path: Path) -> None:
+    home = tmp_path / "tatjana"
+    home.mkdir()
+
+    def runner(command: list[str], **_kwargs: object) -> CommandResult:
+        assert "--outdated" in command
+        return CommandResult(1, 0.01, False, ("/usr/bin/python3: No module named pip",))
+
+    updater = UserToolUpdater(
+        runner=runner,
+        which=lambda name, path=None: f"/usr/bin/{name}" if name == "python3" else None,
+    )
+    user = DesktopUser("tatjana", 1002, 1002, home, tmp_path / "runtime")
+
+    results = updater.update_user(
+        user,
+        ("pip",),
+        lambda _line: None,
+        allow_custom_tools=False,
+    )
+
+    assert results[0].tool == "pip"
+    assert results[0].status == "skipped"
+    assert results[0].returncode is None
+    assert results[0].message == "pip is not installed for this user."
+
+
 def test_custom_executable_tools_run_last_as_the_user_and_can_be_disabled(
     tmp_path: Path,
 ) -> None:

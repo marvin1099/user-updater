@@ -175,6 +175,8 @@ class UserToolUpdater:
             **_progress_end_options(on_progress_end),
         )
         if listing.returncode != 0:
+            if any("No module named pip" in line for line in listing.output_tail):
+                return _skipped("pip", "pip is not installed for this user.")
             return _failed("pip", listing.returncode, "Could not list outdated user packages.")
         try:
             output = "\n".join(listing.output_tail)
