@@ -354,53 +354,119 @@ class UpdateWorkflow:
             "fwupdmgr",
             path="/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin",
         )
+        docker = self.which(
+            "docker",
+            path="/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin",
+        )
+        privileged_steps: list[str] = []
         if fwupdmgr is not None:
+            privileged_steps.append("firmware")
+        if docker is not None:
+            privileged_steps.append("containers")
+        if privileged_steps:
             # The builder intentionally has no general-purpose privilege grant.
-            # fwupd requires an authorized system identity, so defer just this
-            # Topgrade step to the root-owned system service.
-            command.extend(("--disable", "firmware"))
+            # Defer system firmware and Docker daemon access to the root worker.
+            command.extend(("--disable", *privileged_steps))
         command.append("--no-retry")
         result = self.runner(command, **options)
-        if fwupdmgr is None:
-            return result
 
-        on_output(f"Running Topgrade's firmware step as root ({fwupdmgr} detected).")
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir="/tmp",
-            prefix="user-updater-topgrade-",
-            suffix=".toml",
-            delete=False,
-        ) as stream:
-            os.fchmod(stream.fileno(), 0o600)
-            stream.write("[misc]\nassume_yes = true\n\n[firmware]\nupgrade = true\n")
-            firmware_config = Path(stream.name)
-        try:
-            firmware_result = self.runner(
-                [
-                    executable,
-                    "--config",
-                    str(firmware_config),
-                    "--only",
-                    "firmware",
-                    "--allow-root",
-                    "--yes",
-                    "firmware",
-                    "--notify-end",
-                    "never",
-                    "--no-retry",
-                ],
-                on_output=on_output,
-                on_idle=on_idle,
-                on_progress=on_progress,
-                on_progress_end=on_progress_end,
-                env=_root_script_environment(),
-                cwd=Path("/"),
-            )
-        finally:
-            firmware_config.unlink(missing_ok=True)
-        return _keep_first_failure(result, firmware_result)
+        if fwupdmgr is not None:
+            on_output(f"Running Topgrade's firmware step as root ({fwupdmgr} detected).")
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir="/tmp",
+                prefix="user-updater-topgrade-",
+                suffix=".toml",
+                delete=False,
+            ) as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write("[misc]\nassume_yes = true\n\n[firmware]\nupgrade = true\n")
+                firmware_config = Path(stream.name)
+            try:
+                firmware_result = self.runner(
+                    [
+                        executable,
+                        "--config",
+                        str(firmware_config),
+                        "--only",
+                        "firmware",
+                        "--allow-root",
+                        "--yes",
+                        "firmware",
+                        "--notify-end",
+                        "never",
+                        "--no-retry",
+                    ],
+                    on_output=on_output,
+                    on_idle=on_idle,
+                    on_progress=on_progress,
+                    on_progress_end=on_progress_end,
+                    env=_root_script_environment(),
+                    cwd=Path("/"),
+                )
+            finally:
+                firmware_config.unlink(missing_ok=True)
+            result = _keep_first_failure(result, firmware_result)
+
+        if docker is not None:
+            on_output(f"Running Topgrade's Docker containers step as root ({docker} detected).")
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir="/tmp",
+                prefix="user-updater-topgrade-containers-",
+                suffix=".toml",
+                delete=False,
+            ) as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(
+                    '[misc]\nassume_yes = true\n\n[containers]\nruntime = "docker"\n'
+                    "use_sudo = false\n"
+                )
+                containers_config = Path(stream.name)
+            try:
+                with tempfile.TemporaryDirectory(
+                    dir="/tmp", prefix="user-updater-docker-config-"
+                ) as docker_config:
+                    environment = _root_script_environment()
+                    for variable in (
+                        "DOCKER_HOST",
+                        "DOCKER_CONTEXT",
+                        "DOCKER_API_VERSION",
+                        "DOCKER_CERT_PATH",
+                        "DOCKER_TLS",
+                        "DOCKER_TLS_VERIFY",
+                        "DOCKER_CONFIG",
+                    ):
+                        environment.pop(variable, None)
+                    environment["DOCKER_CONFIG"] = docker_config
+                    containers_result = self.runner(
+                        [
+                            executable,
+                            "--config",
+                            str(containers_config),
+                            "--only",
+                            "containers",
+                            "--allow-root",
+                            "--yes",
+                            "containers",
+                            "--notify-end",
+                            "never",
+                            "--no-retry",
+                        ],
+                        on_output=on_output,
+                        on_idle=on_idle,
+                        on_progress=on_progress,
+                        on_progress_end=on_progress_end,
+                        env=environment,
+                        cwd=Path("/"),
+                    )
+            finally:
+                containers_config.unlink(missing_ok=True)
+            result = _keep_first_failure(result, containers_result)
+
+        return result
 
     @staticmethod
     def _write_topgrade_config(account: BuilderAccount, *, use_paru: bool = False) -> None:

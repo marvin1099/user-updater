@@ -64,10 +64,10 @@ next timer check.
 
 - **Internet:** the connection must be stable for 60 seconds before a prompt or update. The worker checks again before commands start; a pending response is kept while it waits.
 - **Rescheduling:** personal-tool delays default to 1, 4, or 24 hours, up to 48 hours total. System delays default to 24 hours and cannot pass the next system schedule. Administrators can disable or adjust either policy.
-- **Retries:** up to two automatic retries, 15 minutes apart. User-requested retries are disabled by default and can be limited separately for each task.
+- **Retries:** up to two automatic retries, 15 minutes apart. User-requested retries are disabled by default and can be limited separately for each task. When system retries are enabled, active users can use their allowed retries without an administrator password.
 - **Personal tools:** administrators set the allow-list; users can opt out of allowed tools. Custom user scripts are off by default and always run as their owner.
 
-System updates run through Topgrade under a short-lived builder account. Its passwordless sudo is restricted to the detected package manager and Flatpak by default. Firmware updates are handled separately when needed, so the builder does not receive broader privileges. Administrators can optionally configure before/after hooks under `/etc/user-updater/scripts/`; root hooks run as root, so enable them only for trusted scripts.
+System updates run through Topgrade under a short-lived builder account. Its passwordless sudo is restricted to the detected package manager and Flatpak by default; the builder is not given Docker-group access. Firmware and Docker container updates run as separate, narrowly scoped Topgrade steps under the root-owned worker. The Docker step uses an isolated CLI configuration and targets the local system daemon. Administrators can optionally configure before/after hooks under `/etc/user-updater/scripts/`; root hooks run as root, so enable them only for trusted scripts.
 
 ## Configuration and desktop client
 

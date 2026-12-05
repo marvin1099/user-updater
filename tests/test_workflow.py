@@ -91,28 +91,48 @@ def test_topgrade_runs_as_the_temporary_builder_and_is_cleaned(tmp_path: Path) -
     assert "Packages updated" in output
 
 
-def test_fwupd_runs_as_root_in_a_firmware_only_topgrade_pass(tmp_path: Path) -> None:
+def test_fwupd_and_containers_run_as_root_in_separate_topgrade_passes(
+    tmp_path: Path, monkeypatch
+) -> None:
     config = tmp_path / "project.yaml"
     config.write_text("version: 1\nupdates:\n  run_user_tools: false\n", encoding="utf-8")
     manager = FakeBuilderManager(tmp_path / "builders")
     calls: list[tuple[list[str], dict[str, object]]] = []
     firmware_configs: list[Path] = []
+    container_configs: list[Path] = []
+    monkeypatch.setenv("DOCKER_HOST", "tcp://remote.example:2375")
+    monkeypatch.setenv("DOCKER_CONTEXT", "remote-context")
+    monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path / "remote-docker-config"))
 
     def runner(command: list[str], **kwargs: object) -> CommandResult:
         calls.append((command, kwargs))
         if "--only" in command:
             config_path = Path(command[command.index("--config") + 1])
-            assert config_path.read_text(encoding="utf-8") == (
-                "[misc]\nassume_yes = true\n\n[firmware]\nupgrade = true\n"
-            )
             assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
-            firmware_configs.append(config_path)
+            step = command[command.index("--only") + 1]
+            expected_config = {
+                "firmware": "[misc]\nassume_yes = true\n\n[firmware]\nupgrade = true\n",
+                "containers": (
+                    '[misc]\nassume_yes = true\n\n[containers]\nruntime = "docker"\n'
+                    "use_sudo = false\n"
+                ),
+            }[step]
+            assert config_path.read_text(encoding="utf-8") == expected_config
+            if step == "firmware":
+                firmware_configs.append(config_path)
+            else:
+                container_configs.append(config_path)
+                environment = kwargs["env"]
+                assert Path(environment["DOCKER_CONFIG"]).is_dir()
+                assert "DOCKER_HOST" not in environment
+                assert "DOCKER_CONTEXT" not in environment
         return CommandResult(0, 1.0, False, ())
 
     def which(name: str, path: str | None = None) -> str | None:
         return {
             "topgrade": "/usr/bin/topgrade",
             "fwupdmgr": "/usr/bin/fwupdmgr",
+            "docker": "/usr/bin/docker",
         }.get(name)
 
     workflow = UpdateWorkflow(
@@ -127,7 +147,7 @@ def test_fwupd_runs_as_root_in_a_firmware_only_topgrade_pass(tmp_path: Path) -> 
     result = workflow.run(output.append)
 
     assert result.returncode == 0
-    assert len(calls) == 2
+    assert len(calls) == 3
     builder_command, builder_options = calls[0]
     assert builder_command == [
         "/usr/bin/topgrade",
@@ -136,6 +156,7 @@ def test_fwupd_runs_as_root_in_a_firmware_only_topgrade_pass(tmp_path: Path) -> 
         "--cleanup",
         "--disable",
         "firmware",
+        "containers",
         "--no-retry",
     ]
     assert builder_options["user_id"] == manager.account.uid
@@ -157,10 +178,32 @@ def test_fwupd_runs_as_root_in_a_firmware_only_topgrade_pass(tmp_path: Path) -> 
     assert firmware_options["env"]["HOME"] == "/root"
     assert firmware_options["env"]["USER"] == "root"
     assert firmware_options["cwd"] == Path("/")
+    container_command, container_options = calls[2]
+    assert container_command == [
+        "/usr/bin/topgrade",
+        "--config",
+        str(container_configs[0]),
+        "--only",
+        "containers",
+        "--allow-root",
+        "--yes",
+        "containers",
+        "--notify-end",
+        "never",
+        "--no-retry",
+    ]
+    assert "user_id" not in container_options
+    assert container_options["env"]["HOME"] == "/root"
+    assert "DOCKER_HOST" not in container_options["env"]
+    assert "DOCKER_CONTEXT" not in container_options["env"]
+    assert container_options["cwd"] == Path("/")
     assert any("firmware step as root" in line for line in output)
+    assert any("Docker containers step as root" in line for line in output)
     assert manager.removed == [manager.account]
     assert len(firmware_configs) == 1
     assert not firmware_configs[0].exists()
+    assert len(container_configs) == 1
+    assert not container_configs[0].exists()
 
 
 def test_root_firmware_failure_is_reported_and_builder_is_cleaned(tmp_path: Path) -> None:
@@ -392,7 +435,7 @@ def test_garuda_uses_full_topgrade_without_a_custom_paru_command(tmp_path: Path)
     assert "UPDATE_AUR" not in garuda_environment
     assert "user_id" not in calls[0][1]
     assert calls[1][1]["user_id"] == manager.account.uid
-    assert which_calls == ["topgrade", "fwupdmgr"]
+    assert which_calls == ["topgrade", "fwupdmgr", "docker"]
     assert "assume_yes = true" in (manager.account.home / ".config" / "topgrade.toml").read_text(
         encoding="utf-8"
     )

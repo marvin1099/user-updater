@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
+import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 RECEIPT_NAME = "install-source.json"
+PENDING_UPDATE_NAME = "self-update-pending"
 
 _GIT_TIMEOUT = 120
 _READ_TIMEOUT = 30
@@ -37,6 +40,50 @@ class InstallSource:
 
 def receipt_path(base_dir: Path) -> Path:
     return Path(base_dir) / RECEIPT_NAME
+
+
+def pending_update_path(base_dir: Path) -> Path:
+    return Path(base_dir) / PENDING_UPDATE_NAME
+
+
+def has_pending_update(base_dir: Path) -> bool:
+    return pending_update_path(base_dir).exists()
+
+
+def record_pending_update(base_dir: Path, commit: str, *, private: bool) -> None:
+    """Atomically mark a pulled commit as needing installation and integration refresh."""
+    if not commit.strip():
+        raise SelfUpdateError("cannot record an empty pending self-update commit")
+    target = pending_update_path(base_dir)
+    target.parent.mkdir(mode=0o700 if private else 0o755, parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            delete=False,
+        ) as stream:
+            temporary_path = Path(stream.name)
+            os.fchmod(stream.fileno(), 0o600 if private else 0o644)
+            stream.write(f"{commit.strip()}\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_path, target)
+        directory_fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except OSError as exc:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+        raise SelfUpdateError(f"cannot record a pending self-update: {exc}") from exc
+
+
+def clear_pending_update(base_dir: Path) -> None:
+    pending_update_path(base_dir).unlink(missing_ok=True)
 
 
 def default_tool_dirs(home: Path, *, system_mode: bool) -> tuple[Path, Path]:
@@ -80,28 +127,76 @@ def require_trusted_clone(path: Path, *, system_mode: bool) -> Path:
     clone = Path(path).expanduser().resolve()
     if not clone.exists():
         raise SourceMissingError(f"the installation source {clone} does not exist")
-    try:
-        metadata = clone.stat()
-    except OSError as exc:
-        raise SelfUpdateError(f"cannot access the requested source {clone}: {exc}") from exc
     if system_mode:
-        if metadata.st_uid != 0 or metadata.st_mode & 0o022:
+        _require_trusted_system_tree(clone)
+    else:
+        try:
+            metadata = clone.stat()
+        except OSError as exc:
+            raise SelfUpdateError(f"cannot access the requested source {clone}: {exc}") from exc
+        if metadata.st_uid != os.getuid():
             raise SelfUpdateError(
-                "system self-update requires a root-owned, non-writable git clone; "
-                f"{clone} does not qualify"
+                f"user self-update requires a clone owned by the current user; {clone} is not"
             )
-    elif metadata.st_uid != os.getuid():
-        raise SelfUpdateError(
-            f"user self-update requires a clone owned by the current user; {clone} is not"
-        )
     git_dir = clone / ".git"
     if git_dir.exists():
-        git_metadata = git_dir.stat()
-        if system_mode and (git_metadata.st_uid != 0 or git_metadata.st_mode & 0o022):
-            raise SelfUpdateError(f"the git directory of {clone} must be root-owned")
+        if system_mode and not git_dir.is_dir():
+            raise SelfUpdateError(f"system self-update requires a real .git directory in {clone}")
     elif not (clone / "HEAD").exists():
         raise SelfUpdateError(f"{clone} is not a git clone")
     return clone
+
+
+def _require_trusted_system_tree(clone: Path) -> None:
+    """Require every checkout entry to be root-owned and non-writable by others."""
+    def fail_walk(error: OSError) -> None:
+        raise SelfUpdateError(f"cannot inspect the system self-update source {clone}: {error}")
+
+    for path in (*reversed(clone.parents), clone):
+        try:
+            metadata = path.lstat()
+        except OSError as exc:
+            raise SelfUpdateError(f"cannot inspect system self-update path {path}: {exc}") from exc
+        if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+            raise SelfUpdateError(f"system self-update parent directory is not trusted: {path}")
+        sticky_root_directory = (
+            metadata.st_uid == 0 and bool(metadata.st_mode & stat.S_ISVTX)
+        )
+        if metadata.st_uid != 0 or (
+            metadata.st_mode & 0o022 and not sticky_root_directory
+        ):
+            raise SelfUpdateError(
+                "system self-update parent directory must be root-owned and not replaceable "
+                f"by group or others: {path}"
+            )
+
+    for directory, subdirectories, filenames in os.walk(
+        clone, followlinks=False, onerror=fail_walk
+    ):
+        entries = (
+            Path(directory),
+            *(Path(directory) / name for name in subdirectories + filenames),
+        )
+        for path in entries:
+            try:
+                metadata = path.lstat()
+            except OSError as exc:
+                raise SelfUpdateError(
+                    f"cannot inspect the system self-update source {path}: {exc}"
+                ) from exc
+            if stat.S_ISLNK(metadata.st_mode):
+                raise SelfUpdateError(
+                    f"system self-update source contains a symbolic link: {path}"
+                )
+            if not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode)):
+                raise SelfUpdateError(
+                    f"system self-update source contains an unsupported file: {path}"
+                )
+            if metadata.st_uid != 0 or metadata.st_mode & 0o022:
+                raise SelfUpdateError(
+                    "system self-update requires every checkout file and directory to be "
+                    f"root-owned and non-writable by group or others; {path} does not qualify"
+                )
 
 
 def detect_branch(clone: Path) -> str:
@@ -141,20 +236,23 @@ def resolve_source(
             "no recorded installation source; run once with "
             "--source /path/to/git/clone to record it"
         )
-    if not source.path.exists():
+    try:
+        trusted_path = require_trusted_clone(source.path, system_mode=system_mode)
+    except SourceMissingError as exc:
         raise SourceMissingError(
             f"the recorded installation source {source.path} no longer exists; "
             "rerun with --source to update it"
-        )
-    if branch is not None:
+        ) from exc
+    if branch is not None or trusted_path != source.path:
         source = InstallSource(
             scope=source.scope,
-            path=source.path,
-            branch=branch,
+            path=trusted_path,
+            branch=branch or source.branch,
             tool_dir=source.tool_dir,
             bin_dir=source.bin_dir,
         )
-        save_receipt(receipt_path(base_dir), source, private=not system_mode)
+        if branch is not None:
+            save_receipt(receipt_path(base_dir), source, private=not system_mode)
     return source
 
 
@@ -171,7 +269,7 @@ def pull_latest(source: InstallSource, on_log) -> str:
     """Fetch and fast-forward the clone; return the new commit."""
     clone = source.path
     result = _run(
-        ["git", "-C", str(clone), "fetch", "origin"],
+        ["git", "-c", "core.hooksPath=/dev/null", "-C", str(clone), "fetch", "origin"],
         timeout=_GIT_TIMEOUT,
         context=f"git fetch failed in {clone}",
         on_log=on_log,
@@ -179,7 +277,17 @@ def pull_latest(source: InstallSource, on_log) -> str:
     if result.returncode != 0:
         raise SelfUpdateError(f"git fetch failed in {clone}: {result.stderr.strip()}")
     result = _run(
-        ["git", "-C", str(clone), "pull", "--ff-only", "origin", source.branch],
+        [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-C",
+            str(clone),
+            "pull",
+            "--ff-only",
+            "origin",
+            source.branch,
+        ],
         timeout=_GIT_TIMEOUT,
         context=f"git pull --ff-only failed in {clone}",
         on_log=on_log,

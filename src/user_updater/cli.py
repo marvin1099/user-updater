@@ -63,6 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     retry = commands.add_parser("retry", help="Manually retry a failed update")
     _add_scope(retry)
+    commands.add_parser("system-retry", help=argparse.SUPPRESS)
 
     run_now = commands.add_parser("run-now", help="Start a fresh update immediately")
     run_now_scope = run_now.add_mutually_exclusive_group(required=True)
@@ -158,6 +159,9 @@ def main(argv: list[str] | None = None) -> int:
             return _status(system_mode)
         if args.command == "retry":
             return _retry(system_mode)
+        if args.command == "system-retry":
+            _require_root("a machine-wide retry")
+            return _retry(system_mode=True)
         if args.command == "run-now":
             if args.system:
                 return _run_system_now(system_mode)
@@ -282,8 +286,11 @@ def _self_update(system_mode: bool, source_path: str | None, branch: str | None)
     from .selfupdate import (
         SelfUpdateError,
         SourceMissingError,
+        clear_pending_update,
         current_commit,
+        has_pending_update,
         pull_latest,
+        record_pending_update,
         refresh_integration,
         reinstall,
         resolve_source,
@@ -321,11 +328,23 @@ def _self_update(system_mode: bool, source_path: str | None, branch: str | None)
     )
     try:
         previous_commit = current_commit(source.path)
-        new_commit = pull_latest(source, on_log=logger.info)
-        if new_commit == previous_commit:
-            logger.info("self-update found no new commits; nothing to reinstall.")
-            print(f"Already up to date at {new_commit[:12]}.")
-            return 0
+        if has_pending_update(paths.state.parent):
+            new_commit = previous_commit
+            logger.info(
+                "Retrying the pending self-update installation at %s.",
+                new_commit[:12],
+            )
+        else:
+            new_commit = pull_latest(source, on_log=logger.info)
+            if new_commit == previous_commit:
+                logger.info("self-update found no new commits; nothing to reinstall.")
+                print(f"Already up to date at {new_commit[:12]}.")
+                return 0
+            record_pending_update(
+                paths.state.parent,
+                new_commit,
+                private=not system_mode,
+            )
         logger.info(
             "Reinstalling from %s (%s -> %s).",
             source.path,
@@ -334,6 +353,7 @@ def _self_update(system_mode: bool, source_path: str | None, branch: str | None)
         )
         reinstall(source, on_log=logger.info)
         refresh_integration(source, on_log=logger.info)
+        clear_pending_update(paths.state.parent)
     except (SelfUpdateError, OSError) as exc:
         logger.exception("self-update failed.")
         print(f"user-updater: {exc}", file=sys.stderr)
@@ -367,10 +387,18 @@ def _auto_self_update(system_mode: bool, logger, source_setting: str | None) -> 
             source.branch,
         )
         previous_commit = su.current_commit(source.path)
-        new_commit = su.pull_latest(source, on_log=logger.info)
-        if new_commit == previous_commit:
-            logger.info("Automatic self-update found no new commits.")
-            return
+        if su.has_pending_update(base_dir):
+            new_commit = previous_commit
+            logger.info(
+                "Retrying the pending automatic self-update installation at %s.",
+                new_commit[:12],
+            )
+        else:
+            new_commit = su.pull_latest(source, on_log=logger.info)
+            if new_commit == previous_commit:
+                logger.info("Automatic self-update found no new commits.")
+                return
+            su.record_pending_update(base_dir, new_commit, private=not system_mode)
         logger.info(
             "Automatic self-update updating (%s -> %s).",
             previous_commit[:12],
@@ -378,6 +406,7 @@ def _auto_self_update(system_mode: bool, logger, source_setting: str | None) -> 
         )
         su.reinstall(source, on_log=logger.info)
         su.refresh_integration(source, on_log=logger.info)
+        su.clear_pending_update(base_dir)
     except Exception as exc:  # noqa: BLE001 - the tick must proceed regardless
         logger.info("Automatic self-update skipped: %s", exc)
         return
@@ -407,6 +436,7 @@ def _tick(system_mode: bool) -> int:
     policy = load_policy(paths.policy if paths.policy.exists() else None)
     jobs: list[tuple[str, UpdateService, StateStore]] = []
     state_mode = 0o644 if system_mode else 0o600
+    failed = False
 
     if system_mode and policy.updates.run_system:
         system_policy = dataclasses.replace(
@@ -462,14 +492,23 @@ def _tick(system_mode: bool) -> int:
             )
             user_history_store = None
             if system_mode:
-                user_store.ensure_permissions()
-                user_history_store = RunHistoryStore(
-                    history_path_for_state(user_state_path),
-                    file_mode=0o400,
-                    owner_uid=user.uid,
-                    owner_gid=user.gid,
-                )
-                user_history_store.ensure_permissions()
+                try:
+                    user_store.ensure_permissions()
+                    user_history_store = RunHistoryStore(
+                        history_path_for_state(user_state_path),
+                        file_mode=0o400,
+                        owner_uid=user.uid,
+                        owner_gid=user.gid,
+                    )
+                    user_history_store.ensure_permissions()
+                except (StateError, HistoryError) as exc:
+                    failed = True
+                    logger.info(
+                        "Skipping user-tools:%s because its state storage is inaccessible: %s",
+                        user.username,
+                        exc,
+                    )
+                    continue
 
             def sessions_for_user(selected: DesktopUser = user) -> list[DesktopUser]:
                 return [selected]
@@ -517,23 +556,48 @@ def _tick(system_mode: bool) -> int:
 
     if not jobs:
         logger.debug("No update tasks are enabled or due for a logged-in user.")
-        return 0
+        return int(failed)
+
+    previous_states: dict[str, object] = {}
+    readable_jobs: list[tuple[str, UpdateService, StateStore]] = []
+    for name, service, state_store in jobs:
+        try:
+            previous_states[name] = state_store.load()
+        except (StateError, HistoryError) as exc:
+            failed = True
+            logger.info("Skipping %s because its state could not be read: %s", name, exc)
+            continue
+        readable_jobs.append((name, service, state_store))
+    jobs = readable_jobs
+    if not jobs:
+        return int(failed)
 
     if policy.updates.self_update_source:
         now = datetime.now().astimezone()
-        if any(
-            getattr(service, "coordinator", None) is not None
-            and service.coordinator.scheduled_run_is_imminent(now)
-            for _name, service, _store in jobs
-        ):
+        unreadable_scheduled_states: set[str] = set()
+        scheduled_imminent = False
+        for name, service, _state_store in jobs:
+            try:
+                imminent = (
+                    getattr(service, "coordinator", None) is not None
+                    and service.coordinator.scheduled_run_is_imminent(now)
+                )
+            except (StateError, HistoryError) as exc:
+                failed = True
+                logger.info("Skipping %s because its state could not be read: %s", name, exc)
+                unreadable_scheduled_states.add(name)
+                continue
+            scheduled_imminent = scheduled_imminent or imminent
+        if unreadable_scheduled_states:
+            jobs = [job for job in jobs if job[0] not in unreadable_scheduled_states]
+        if scheduled_imminent:
             # Right before scheduled update work, bring the installed app
             # itself up to date; this may re-exec the tick with new code.
             _auto_self_update(system_mode, logger, policy.updates.self_update_source)
 
-    failed = False
-    previous_states = {
-        name: state_store.load() for name, _service, state_store in jobs
-    }
+    if not jobs:
+        return int(failed)
+
     with ThreadPoolExecutor(max_workers=min(16, len(jobs))) as pool:
         futures = {
             pool.submit(service.tick): (name, state_store, previous_states[name])
@@ -541,8 +605,17 @@ def _tick(system_mode: bool) -> int:
         }
         for future in as_completed(futures):
             name, state_store, previous_state = futures[future]
-            action = future.result()
-            state = state_store.load()
+            try:
+                action = future.result()
+                state = state_store.load()
+            except (StateError, HistoryError) as exc:
+                failed = True
+                logger.info(
+                    "Skipping %s because its state could not be read or written: %s",
+                    name,
+                    exc,
+                )
+                continue
             if state != previous_state:
                 logger.info(
                     "task=%s scheduler=%s phase=%s message=%s",
@@ -580,7 +653,7 @@ def _retry(system_mode: bool) -> int:
         if pkexec is None:
             raise RuntimeError("pkexec is required to authorize a machine-wide retry")
         result = subprocess.run(
-            [pkexec, str(executable), "retry", "--system"],
+            [pkexec, str(executable), "system-retry"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

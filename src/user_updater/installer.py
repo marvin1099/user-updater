@@ -162,7 +162,7 @@ class SystemInstaller:
         self.on_log("Wrote the all-user desktop autostart entry.")
         _atomic_write(
             paths.polkit_action_file,
-            _admin_polkit_action(paths.admin_helper),
+            _admin_polkit_action(paths.admin_helper, paths.executable),
             0o644,
         )
         self.on_log("Wrote the administrator polkit policy.")
@@ -330,9 +330,10 @@ X-GNOME-Autostart-enabled=true
 """
 
 
-def _admin_polkit_action(helper: Path) -> str:
-    """Authorize only the dedicated admin helper and cache its admin grant briefly."""
+def _admin_polkit_action(helper: Path, executable: Path) -> str:
+    """Authorize admin actions and the policy-limited system retry separately."""
     helper_path = escape(str(helper))
+    executable_path = escape(str(executable))
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
@@ -347,6 +348,17 @@ def _admin_polkit_action(helper: Path) -> str:
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">{helper_path}</annotate>
+  </action>
+  <action id="org.userupdater.system-retry">
+    <description>Retry a permitted machine-wide update</description>
+    <message>Retry the machine-wide update within the administrator's retry limit</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">{executable_path}</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">system-retry</annotate>
   </action>
 </policyconfig>
 """

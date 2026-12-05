@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -154,6 +155,71 @@ def test_system_self_update_rejects_user_writable_clones(monkeypatch, tmp_path: 
         selfupdate.require_trusted_clone(clone, system_mode=True)
 
 
+def test_system_self_update_rejects_writable_nested_checkout_content(
+    monkeypatch, tmp_path: Path
+) -> None:
+    clone = tmp_path / "clone"
+    git_dir = clone / ".git"
+    hook = git_dir / "hooks" / "post-checkout"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("#!/bin/sh\n", encoding="utf-8")
+    hook.chmod(0o777)
+    _pretend_tree_is_root_owned(monkeypatch, clone)
+
+    with pytest.raises(SelfUpdateError, match="writable"):
+        selfupdate.resolve_source(
+            tmp_path / "home",
+            tmp_path / "base",
+            system_mode=True,
+            source_path=clone,
+            branch="main",
+        )
+
+
+def test_system_self_update_rejects_a_replaceable_clone_parent(
+    monkeypatch, tmp_path: Path
+) -> None:
+    parent = tmp_path / "writable-parent"
+    clone = parent / "clone"
+    (clone / ".git").mkdir(parents=True)
+    parent.chmod(0o777)
+    _pretend_tree_is_root_owned(monkeypatch, clone)
+
+    with pytest.raises(SelfUpdateError, match="parent directory"):
+        selfupdate.require_trusted_clone(clone, system_mode=True)
+
+
+def test_system_self_update_revalidates_the_checkout_from_its_receipt(
+    monkeypatch, tmp_path: Path
+) -> None:
+    clone = tmp_path / "clone"
+    git_dir = clone / ".git"
+    git_dir.mkdir(parents=True)
+    source = InstallSource(
+        scope="system",
+        path=clone,
+        branch="main",
+        tool_dir=tmp_path / "tools",
+        bin_dir=tmp_path / "bin",
+    )
+    base_dir = tmp_path / "base"
+    selfupdate.save_receipt(selfupdate.receipt_path(base_dir), source, private=False)
+    writable_hook = git_dir / "hooks" / "post-checkout"
+    writable_hook.parent.mkdir()
+    writable_hook.write_text("#!/bin/sh\n", encoding="utf-8")
+    writable_hook.chmod(0o777)
+    _pretend_tree_is_root_owned(monkeypatch, clone)
+
+    with pytest.raises(SelfUpdateError, match="writable"):
+        selfupdate.resolve_source(
+            tmp_path / "home",
+            base_dir,
+            system_mode=True,
+            source_path=None,
+            branch=None,
+        )
+
+
 def test_user_self_update_rejects_foreign_owned_clones(monkeypatch, tmp_path: Path) -> None:
     clone = tmp_path / "clone"
     clone.mkdir()
@@ -185,6 +251,11 @@ def test_pull_latest_fetches_fast_forwards_and_reports_the_new_commit(
     assert commit == "new-commit"
     assert any("fetch" in command for command in calls)
     assert any("--ff-only" in " ".join(command) for command in calls)
+    assert all(
+        command[1:3] == ["-c", "core.hooksPath=/dev/null"]
+        for command in calls
+        if "fetch" in command or "pull" in command
+    )
 
 
 def test_reinstall_runs_uv_with_recorded_tool_dirs(monkeypatch, tmp_path: Path) -> None:
@@ -231,6 +302,28 @@ def _self_update_paths(tmp_path: Path) -> AppPaths:
     )
 
 
+def _pretend_tree_is_root_owned(monkeypatch, root: Path) -> None:
+    original_stat = Path.stat
+    original_lstat = Path.lstat
+
+    def as_root(path: Path, original, *args, **kwargs):
+        metadata = original(path, *args, **kwargs)
+        if path == root or root in path.parents or path in root.parents:
+            return SimpleNamespace(st_mode=metadata.st_mode, st_uid=0)
+        return metadata
+
+    monkeypatch.setattr(
+        Path,
+        "stat",
+        lambda path, *args, **kwargs: as_root(path, original_stat, *args, **kwargs),
+    )
+    monkeypatch.setattr(
+        Path,
+        "lstat",
+        lambda path, *args, **kwargs: as_root(path, original_lstat, *args, **kwargs),
+    )
+
+
 def test_cli_self_update_records_source_updates_and_reinstalls(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -262,6 +355,64 @@ def test_cli_self_update_records_source_updates_and_reinstalls(
         if record[:2] == ("self-update started (scope=%s source=%s branch=%s).", "user")
     ]
     assert started
+
+
+@pytest.mark.parametrize("failure_stage", ["reinstall", "refresh"])
+def test_cli_self_update_retries_install_after_source_advanced(
+    monkeypatch, tmp_path: Path, failure_stage: str
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    (clone / ".git").mkdir()
+    paths = _self_update_paths(tmp_path)
+    logger = _Logger()
+    commits = iter(("old-commit", "new-commit"))
+    pulled: list[str] = []
+    reinstalled: list[str] = []
+    refreshed: list[str] = []
+
+    monkeypatch.setattr(cli, "user_paths", lambda: paths)
+    monkeypatch.setattr(cli, "configure_logging", lambda *_args, **_kwargs: logger)
+    monkeypatch.setattr(cli.Path, "home", lambda: home)
+    monkeypatch.setattr(selfupdate, "current_commit", lambda _clone: next(commits))
+    monkeypatch.setattr(
+        selfupdate, "pull_latest", lambda _source, on_log: pulled.append("pull") or "new-commit"
+    )
+
+    def reinstall(_source: InstallSource, on_log) -> None:
+        del on_log
+        reinstalled.append("install")
+        if failure_stage == "reinstall" and len(reinstalled) == 1:
+            raise selfupdate.SelfUpdateError("simulated install failure")
+
+    def refresh(_source: InstallSource, on_log) -> None:
+        del on_log
+        refreshed.append("refresh")
+        if failure_stage == "refresh" and len(refreshed) == 1:
+            raise selfupdate.SelfUpdateError("simulated integration refresh failure")
+
+    monkeypatch.setattr(selfupdate, "reinstall", reinstall)
+    monkeypatch.setattr(selfupdate, "refresh_integration", refresh)
+
+    arguments = [
+        "self-update",
+        "--user",
+        "--source",
+        str(clone),
+        "--branch",
+        "main",
+    ]
+    assert cli.main(arguments) == 1
+    assert selfupdate.pending_update_path(paths.state.parent).exists()
+
+    assert cli.main(arguments) == 0
+
+    assert pulled == ["pull"]
+    assert reinstalled == ["install", "install"]
+    assert refreshed == ["refresh"] * (1 if failure_stage == "reinstall" else 2)
+    assert not selfupdate.pending_update_path(paths.state.parent).exists()
 
 
 def test_cli_self_update_reports_missing_source(monkeypatch, tmp_path: Path) -> None:
@@ -416,3 +567,54 @@ def test_auto_self_update_survives_update_failures(monkeypatch, tmp_path: Path) 
 
     assert exec_calls == []
     assert any("Automatic self-update skipped" in str(record[0]) for record in logger.records)
+
+
+def test_auto_self_update_retries_a_pending_install_on_the_next_scheduled_check(
+    monkeypatch, tmp_path: Path
+) -> None:
+    paths = _self_update_paths(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    (clone / ".git").mkdir()
+    logger = _Logger()
+    commits = iter(("old-commit", "new-commit"))
+    pulled: list[str] = []
+    reinstalled: list[str] = []
+    refreshed: list[str] = []
+    exec_calls: list[tuple[object, ...]] = []
+    _fake_git_run(monkeypatch)
+    monkeypatch.setattr(cli, "user_paths", lambda: paths)
+    monkeypatch.setattr(cli.Path, "home", lambda: home)
+    monkeypatch.setattr(selfupdate, "current_commit", lambda _clone: next(commits))
+    monkeypatch.setattr(
+        selfupdate, "pull_latest", lambda _source, on_log: pulled.append("pull") or "new-commit"
+    )
+
+    def reinstall(_source: InstallSource, on_log) -> None:
+        del on_log
+        reinstalled.append("install")
+        if len(reinstalled) == 1:
+            raise selfupdate.SelfUpdateError("simulated install failure")
+
+    monkeypatch.setattr(selfupdate, "reinstall", reinstall)
+    monkeypatch.setattr(
+        selfupdate,
+        "refresh_integration",
+        lambda _source, on_log: refreshed.append("refresh"),
+    )
+    monkeypatch.setattr(cli.os, "execve", lambda *args: exec_calls.append(args))
+
+    cli._auto_self_update(system_mode=False, logger=logger, source_setting=str(clone))
+
+    marker = selfupdate.pending_update_path(paths.state.parent)
+    assert marker.exists()
+
+    cli._auto_self_update(system_mode=False, logger=logger, source_setting=str(clone))
+
+    assert pulled == ["pull"]
+    assert reinstalled == ["install", "install"]
+    assert refreshed == ["refresh"]
+    assert not marker.exists()
+    assert len(exec_calls) == 1

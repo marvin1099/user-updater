@@ -3,6 +3,7 @@ import sys
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -27,6 +28,48 @@ from user_updater.tool_preferences import UserToolPreferenceStore
 def _application() -> QApplication:
     application = QApplication.instance()
     return application or QApplication([])
+
+
+def test_system_retry_button_uses_the_dedicated_policy_authorized_command(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _application()
+    observed: list[tuple[str, list[str]]] = []
+
+    class RetryParent(QWidget):
+        def __init__(self) -> None:
+            super().__init__()
+            self.system_state_store = StateStore(tmp_path / "system.json")
+            self.refreshed = False
+            self.system_state_store.save(
+                UpdateState(phase="failed", run_id="failed-system-run", returncode=1)
+            )
+
+        def refresh(self) -> None:
+            self.refreshed = True
+
+    parent = RetryParent()
+    monkeypatch.setattr(admin_gui, "_trusted_system_executable", lambda: "/usr/bin/user-updater")
+    monkeypatch.setattr(
+        admin_gui.shutil,
+        "which",
+        lambda name: "/usr/bin/pkexec" if name == "pkexec" else None,
+    )
+    monkeypatch.setattr(
+        admin_gui,
+        "QProcess",
+        SimpleNamespace(
+            startDetached=lambda program, arguments: (
+                observed.append((program, arguments)) or (True, os.getpid())
+            )
+        ),
+    )
+
+    admin_gui.start_system_retry(parent)
+
+    assert observed == [("/usr/bin/pkexec", ["/usr/bin/user-updater", "system-retry"])]
+    assert parent.refreshed
+    parent.deleteLater()
 
 
 def test_startup_hides_persisted_success_until_status_is_requested(tmp_path: Path) -> None:

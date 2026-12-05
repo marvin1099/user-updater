@@ -245,6 +245,67 @@ def test_system_and_per_user_jobs_are_independent_and_tick_in_parallel(
     assert logger.records == []
 
 
+def test_corrupt_user_state_does_not_abort_other_scheduled_jobs(
+    monkeypatch, tmp_path: Path
+) -> None:
+    paths = AppPaths(
+        policy=tmp_path / "etc" / "project.yaml",
+        state=tmp_path / "var" / "state.json",
+        user_state_dir=tmp_path / "var" / "users",
+        builder_home=tmp_path / "var" / "builders",
+        sudoers=tmp_path / "sudoers",
+        request=tmp_path / "requests" / "user-tools.json",
+        log_file=tmp_path / "logs" / "updater.log",
+    )
+    paths.policy.parent.mkdir(parents=True)
+    paths.policy.write_text("version: 1\nupdates:\n  run_user_tools: true\n", encoding="utf-8")
+    paths.user_state_dir.mkdir(parents=True)
+    corrupt_user = DesktopUser(
+        "corrupt",
+        os.getuid(),
+        os.getgid(),
+        tmp_path / "corrupt-home",
+        tmp_path / "runtime-corrupt",
+    )
+    valid_user = DesktopUser(
+        "valid",
+        os.getuid() + 1,
+        os.getgid() + 1,
+        tmp_path / "valid-home",
+        tmp_path / "runtime-valid",
+    )
+    corrupt_path = paths.user_state_dir / f"{corrupt_user.uid}.json"
+    corrupt_path.write_text("{ invalid json", encoding="utf-8")
+    logger = _Logger()
+    ticked: list[Path] = []
+
+    class RecordingService:
+        def __init__(self, _policy, state_store, _workflow, **_kwargs) -> None:
+            self.state_store = state_store
+
+        def tick(self) -> TickAction:
+            ticked.append(self.state_store.path)
+            return TickAction.NOT_DUE
+
+    monkeypatch.setattr(cli, "system_paths", lambda: paths)
+    monkeypatch.setattr(cli, "_require_root", lambda _action: None)
+    monkeypatch.setattr(cli, "configure_logging", lambda *_args, **_kwargs: logger)
+    monkeypatch.setattr(cli, "detect_graphical_users", lambda: [corrupt_user, valid_user])
+    monkeypatch.setattr(cli, "UpdateService", RecordingService)
+
+    result = cli.main(["tick", "--system"])
+
+    assert ticked == [
+        paths.state,
+        paths.user_state_dir / f"{valid_user.uid}.json",
+    ]
+    assert result == 1
+    assert any(
+        record[0].startswith("Skipping %s") and record[1] == "user-tools:corrupt"
+        for record in logger.records
+    )
+
+
 def test_tick_logs_status_when_a_task_state_changes(monkeypatch, tmp_path: Path) -> None:
     home = tmp_path / "marvin"
     home.mkdir()
@@ -765,9 +826,7 @@ def test_system_retry_uses_pkexec_instead_of_running_as_the_desktop_user(
     result = cli.main(["retry", "--system"])
 
     assert result == 0
-    assert observed == [
-        ["/usr/bin/pkexec", str(executable_target.resolve()), "retry", "--system"]
-    ]
+    assert observed == [["/usr/bin/pkexec", str(executable_target.resolve()), "system-retry"]]
     assert "Retry complete." in capsys.readouterr().out
 
 

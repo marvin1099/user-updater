@@ -346,7 +346,8 @@ class AdminSettingsDialog(QDialog):
         retry_layout = QVBoxLayout(retry_group)
         retry_note = QLabel(
             "Automatic retries run after a failure. User-requested retries are capped "
-            "per scheduled update; system retries still require polkit authorization."
+            "per scheduled update. Active users can retry system updates without an admin "
+            "password when the retry allowance is enabled."
         )
         retry_note.setWordWrap(True)
         retry_layout.addWidget(retry_note)
@@ -758,7 +759,7 @@ def start_system_retry(parent: QWidget) -> None:
         QMessageBox.warning(parent, "System update retry", str(exc))
         return
 
-    started, pid = QProcess.startDetached(pkexec, [executable, "retry", "--system"])
+    started, pid = QProcess.startDetached(pkexec, [executable, "system-retry"])
     if not started:
         QMessageBox.warning(parent, "System update retry", "Could not start pkexec.")
         return

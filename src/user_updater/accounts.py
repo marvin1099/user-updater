@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import grp
 import os
 import pwd
 import re
@@ -77,7 +76,6 @@ class LinuxAccountBackend:
 
     def create_user(self, name: str, home: Path) -> None:
         home.mkdir(mode=0o700, parents=True, exist_ok=False)
-        docker_group = self._docker_group()
         command = [
             "useradd",
             "--system",
@@ -90,8 +88,6 @@ class LinuxAccountBackend:
             "--comment",
             "Temporary user-updater builder",
         ]
-        if docker_group is not None:
-            command.extend(("--groups", docker_group.gr_name))
         command.append(name)
         subprocess.run(
             command,
@@ -137,22 +133,7 @@ class LinuxAccountBackend:
         return account.pw_uid, account.pw_gid
 
     def supplementary_group_ids(self, name: str) -> tuple[int, ...]:
-        docker_group = self._docker_group()
-        if docker_group is None:
-            return ()
-        account = pwd.getpwnam(name)
-        if docker_group.gr_gid not in os.getgrouplist(name, account.pw_gid):
-            return ()
-        return (docker_group.gr_gid,)
-
-    @staticmethod
-    def _docker_group() -> grp.struct_group | None:
-        if shutil.which("docker", path="/usr/local/bin:/usr/bin:/bin") is None:
-            return None
-        try:
-            return grp.getgrnam("docker")
-        except KeyError:
-            return None
+        return ()
 
     def managed_accounts(self, home_root: Path, sudoers_root: Path) -> list[BuilderAccount]:
         managed: list[BuilderAccount] = []

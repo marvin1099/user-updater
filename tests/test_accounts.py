@@ -86,25 +86,13 @@ def test_temporary_builder_gets_only_the_configured_supplementary_groups(
     assert backend.removed == [account.name]
 
 
-def test_linux_builder_user_is_created_with_docker_group_membership(
+def test_linux_builder_user_is_not_granted_docker_group_membership(
     tmp_path: Path, monkeypatch
 ) -> None:
     calls: list[list[str]] = []
     account_info = SimpleNamespace(pw_uid=4242, pw_gid=4242)
-    monkeypatch.setattr(
-        "user_updater.accounts.shutil.which",
-        lambda name, path=None: "/usr/bin/docker" if name == "docker" else None,
-    )
-    monkeypatch.setattr(
-        "user_updater.accounts.grp.getgrnam",
-        lambda name: SimpleNamespace(gr_name=name, gr_gid=937),
-    )
     monkeypatch.setattr("user_updater.accounts.pwd.getpwnam", lambda _name: account_info)
     monkeypatch.setattr("user_updater.accounts.os.chown", lambda *_args: None)
-    monkeypatch.setattr(
-        "user_updater.accounts.os.getgrouplist",
-        lambda _name, _gid: [4242, 937],
-    )
     monkeypatch.setattr(
         "user_updater.accounts.subprocess.run",
         lambda command, **_kwargs: calls.append(command),
@@ -114,8 +102,8 @@ def test_linux_builder_user_is_created_with_docker_group_membership(
     backend.create_user("uupd-0123456789", tmp_path / "builder")
 
     assert calls[0][0] == "useradd"
-    assert calls[0][calls[0].index("--groups") + 1] == "docker"
-    assert backend.supplementary_group_ids("uupd-0123456789") == (937,)
+    assert "--groups" not in calls[0]
+    assert backend.supplementary_group_ids("uupd-0123456789") == ()
 
 
 def test_unrestricted_builder_sudo_requires_explicit_admin_policy(tmp_path: Path) -> None:

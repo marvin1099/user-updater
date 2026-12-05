@@ -444,6 +444,33 @@ def test_scheduled_run_is_imminent_skips_active_and_manual_states(tmp_path: Path
     assert not coordinator.scheduled_run_is_imminent(NOW)
 
 
+def test_scheduled_run_is_imminent_when_retry_limit_makes_retry_ineligible(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "exhausted-retry.json")
+    store.save(
+        UpdateState(
+            phase="failed",
+            run_id="failed-run",
+            automatic_retries_used=1,
+            retry_after=NOW.isoformat(),
+            finished_at=(NOW - timedelta(days=7)).isoformat(),
+            next_scheduled_at=(NOW + timedelta(days=1)).isoformat(),
+        )
+    )
+    coordinator = UpdateCoordinator(
+        load_policy(),
+        store,
+        retry_policy=TaskRetryPolicy(
+            automatic_attempts=1,
+            delay_minutes=15,
+            user_manual_attempts=0,
+        ),
+    )
+
+    assert coordinator.scheduled_run_is_imminent(NOW)
+
+
 def test_scheduled_run_is_imminent_honors_disabled_and_rescheduled_states(
     tmp_path: Path,
 ) -> None:

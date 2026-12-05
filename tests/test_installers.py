@@ -59,7 +59,7 @@ def test_system_install_creates_admin_policy_service_timer_and_global_autostart(
     timer = (paths.unit_dir / "user-updater.timer").read_text(encoding="utf-8")
     autostart = (paths.autostart_dir / "user-updater.desktop").read_text(encoding="utf-8")
     polkit_action = paths.polkit_action_file.read_text(encoding="utf-8")
-    ElementTree.fromstring(polkit_action)
+    polkit_root = ElementTree.fromstring(polkit_action)
     policy = load_policy(paths.policy_file)
     assert "ExecStart=/usr/local/bin/user-updater tick --system" in service
     assert "OnUnitActiveSec=1min" in timer
@@ -71,6 +71,21 @@ def test_system_install_creates_admin_policy_service_timer_and_global_autostart(
     ) in polkit_action
     assert "<allow_active>auth_admin_keep</allow_active>" in polkit_action
     assert "<allow_any>no</allow_any>" in polkit_action
+    retry_action = polkit_root.find(".//action[@id='org.userupdater.system-retry']")
+    assert retry_action is not None
+    retry_defaults = retry_action.find("defaults")
+    assert retry_defaults is not None
+    assert retry_defaults.findtext("allow_any") == "no"
+    assert retry_defaults.findtext("allow_inactive") == "no"
+    assert retry_defaults.findtext("allow_active") == "yes"
+    retry_annotations = {
+        annotation.attrib["key"]: annotation.text
+        for annotation in retry_action.findall("annotate")
+    }
+    assert retry_annotations == {
+        "org.freedesktop.policykit.exec.path": "/usr/local/bin/user-updater",
+        "org.freedesktop.policykit.exec.argv1": "system-retry",
+    }
     assert policy.updates.run_system is True
     assert (paths.state_dir / "users").is_dir()
     assert (paths.state_dir / "locks").is_dir()

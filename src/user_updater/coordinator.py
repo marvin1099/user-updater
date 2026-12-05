@@ -212,11 +212,24 @@ class UpdateCoordinator:
                 return False
         if state.phase in {"running", "awaiting_response", "waiting_for_internet"}:
             return False
-        if state.phase == "failed" and state.retry_after is not None:
+        if (
+            state.phase == "failed"
+            and state.retry_after is not None
+            and state.automatic_retries_used < self.retry_policy.automatic_attempts
+        ):
             # Automatic retries follow the retry policy, not the calendar schedule.
             return False
         if self.task_id != "system" and not self.policy.schedule.automatic_user_tools:
             return False
+        if (
+            self.task_id != "system"
+            and state.phase in {"succeeded", "failed"}
+            and state.finished_at is not None
+        ):
+            finished_at = _parse_datetime(state.finished_at, "finished_at")
+            if now.tzinfo is not None:
+                finished_at = finished_at.astimezone(now.tzinfo)
+            return now >= self._next_scheduled_at(finished_at)
         if self.task_id != "system" and state.next_scheduled_at is None:
             # A fresh personal-task state would prompt immediately; that is
             # catch-up, not a scheduled slot, so no pre-run self-update.
