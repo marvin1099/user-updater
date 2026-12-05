@@ -1,0 +1,227 @@
+"""Record the installation source and self-update the installed updater from it."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+RECEIPT_NAME = "install-source.json"
+
+
+class SelfUpdateError(ValueError):
+    """Raised when the installation source is unusable or not recorded."""
+
+
+@dataclass(frozen=True)
+class InstallSource:
+    """A local git clone to pull updates from, plus the uv tool locations."""
+
+    scope: str
+    path: Path
+    branch: str
+    tool_dir: Path
+    bin_dir: Path
+
+
+def receipt_path(home: Path, *, system_mode: bool) -> Path:
+    if system_mode:
+        return Path("/var/lib/user-updater") / RECEIPT_NAME
+    return Path(home) / ".local/state/user-updater" / RECEIPT_NAME
+
+
+def default_tool_dirs(home: Path, *, system_mode: bool) -> tuple[Path, Path]:
+    if system_mode:
+        return Path("/opt/user-updater/uv-tools"), Path("/usr/local/bin")
+    return (
+        Path(home) / ".local/share/uv/tools",
+        Path(home) / ".local/bin",
+    )
+
+
+def load_receipt(path: Path) -> InstallSource | None:
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SelfUpdateError(f"cannot read installation source receipt {path}: {exc}") from exc
+    try:
+        return InstallSource(
+            scope=raw["scope"],
+            path=Path(raw["path"]),
+            branch=raw["branch"],
+            tool_dir=Path(raw["tool_dir"]),
+            bin_dir=Path(raw["bin_dir"]),
+        )
+    except (KeyError, TypeError) as exc:
+        raise SelfUpdateError(f"malformed installation source receipt {path}: {exc}") from exc
+
+
+def save_receipt(path: Path, source: InstallSource, *, private: bool) -> None:
+    target = Path(path)
+    target.parent.mkdir(mode=0o700 if private else 0o755, parents=True, exist_ok=True)
+    payload = json.dumps(asdict(source), default=str)
+    target.write_text(payload, encoding="utf-8")
+    target.chmod(0o600 if private else 0o644)
+
+
+def require_trusted_clone(path: Path, *, system_mode: bool) -> Path:
+    """Reject clones that could hand root (or another user) attacker-controlled code."""
+    clone = Path(path).expanduser().resolve()
+    metadata = clone.stat()
+    if system_mode:
+        if metadata.st_uid != 0 or metadata.st_mode & 0o022:
+            raise SelfUpdateError(
+                "system self-update requires a root-owned, non-writable git clone; "
+                f"{clone} does not qualify"
+            )
+    elif metadata.st_uid != os.getuid():
+        raise SelfUpdateError(
+            f"user self-update requires a clone owned by the current user; {clone} is not"
+        )
+    git_dir = clone / ".git"
+    if git_dir.exists():
+        git_metadata = git_dir.stat()
+        if system_mode and (git_metadata.st_uid != 0 or git_metadata.st_mode & 0o022):
+            raise SelfUpdateError(f"the git directory of {clone} must be root-owned")
+    elif not (clone / "HEAD").exists():
+        raise SelfUpdateError(f"{clone} is not a git clone")
+    return clone
+
+
+def detect_branch(clone: Path) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(clone), "rev-parse", "--abbrev-ref", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SelfUpdateError(
+            f"cannot determine the current branch of {clone}: {result.stderr.strip()}"
+        )
+    return result.stdout.strip()
+
+
+def resolve_source(
+    home: Path,
+    *,
+    system_mode: bool,
+    source_path: str | Path | None,
+    branch: str | None,
+) -> InstallSource:
+    """Return the source to update from, recording a newly supplied one."""
+    receipt = receipt_path(home, system_mode=system_mode)
+    scope = "system" if system_mode else "user"
+    if source_path is not None:
+        clone = require_trusted_clone(Path(source_path), system_mode=system_mode)
+        tool_dir, bin_dir = default_tool_dirs(home, system_mode=system_mode)
+        source = InstallSource(
+            scope=scope,
+            path=clone,
+            branch=branch or detect_branch(clone),
+            tool_dir=tool_dir,
+            bin_dir=bin_dir,
+        )
+        save_receipt(receipt, source, private=not system_mode)
+        return source
+    source = load_receipt(receipt)
+    if source is None:
+        raise SelfUpdateError(
+            "no recorded installation source; run once with "
+            "--source /path/to/git/clone to record it"
+        )
+    if branch is not None:
+        source = InstallSource(
+            scope=source.scope,
+            path=source.path,
+            branch=branch,
+            tool_dir=source.tool_dir,
+            bin_dir=source.bin_dir,
+        )
+        save_receipt(receipt, source, private=not system_mode)
+    return source
+
+
+def current_commit(clone: Path) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(clone), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SelfUpdateError(f"cannot read the current commit of {clone}: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def pull_latest(source: InstallSource, on_log) -> str:
+    """Fetch and fast-forward the clone; return the new commit."""
+    clone = source.path
+    result = subprocess.run(
+        ["git", "-C", str(clone), "fetch", "origin"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    _log_lines(on_log, result)
+    if result.returncode != 0:
+        raise SelfUpdateError(f"git fetch failed in {clone}: {result.stderr.strip()}")
+    result = subprocess.run(
+        ["git", "-C", str(clone), "pull", "--ff-only", "origin", source.branch],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    _log_lines(on_log, result)
+    if result.returncode != 0:
+        raise SelfUpdateError(
+            f"git pull --ff-only failed in {clone}: {result.stderr.strip()}"
+        )
+    return current_commit(clone)
+
+
+def reinstall(source: InstallSource, on_log) -> None:
+    """Reinstall the tool environment from the updated clone with uv."""
+    uv = shutil.which("uv")
+    if uv is None:
+        raise SelfUpdateError("uv is required to reinstall the updater but was not found")
+    environment = dict(os.environ)
+    environment["UV_TOOL_DIR"] = str(source.tool_dir)
+    environment["UV_TOOL_BIN_DIR"] = str(source.bin_dir)
+    result = subprocess.run(
+        [uv, "tool", "install", "--reinstall", str(source.path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=environment,
+    )
+    _log_lines(on_log, result)
+    if result.returncode != 0:
+        raise SelfUpdateError(f"uv tool install failed: {result.stderr.strip()}")
+
+
+def refresh_integration(source: InstallSource, on_log) -> None:
+    """Run the freshly installed binary's installer to refresh units and entries."""
+    arguments = [str(source.bin_dir / "user-updater"), "install", f"--{source.scope}"]
+    result = subprocess.run(
+        arguments,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    _log_lines(on_log, result)
+    if result.returncode != 0:
+        raise SelfUpdateError(
+            f"refreshing the {source.scope} integration failed: {result.stderr.strip()}"
+        )
+
+
+def _log_lines(on_log, result: subprocess.CompletedProcess[str]) -> None:
+    for line in (result.stdout + result.stderr).splitlines():
+        if line.strip():
+            on_log(line)

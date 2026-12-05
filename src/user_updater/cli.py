@@ -99,6 +99,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Schedule a prompt for this account's personal-tool updates",
     )
 
+    self_update = commands.add_parser(
+        "self-update",
+        help="Update the installed updater from its recorded git source",
+    )
+    _add_scope(self_update)
+    self_update.add_argument(
+        "--source",
+        metavar="PATH",
+        help="Local git clone to install from (recorded for future self-updates)",
+    )
+    self_update.add_argument(
+        "--branch",
+        help="Branch to track (defaults to the clone's current branch)",
+    )
+
     history = commands.add_parser("history", help="Show recent update run summaries")
     _add_scope(history)
     history.add_argument("--limit", type=int, default=10, help="Number of recent runs (1-20)")
@@ -151,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_user_tools_now(system_mode)
         if args.command == "schedule-prompt":
             return _schedule_current_user_prompt(system_mode)
+        if args.command == "self-update":
+            return _self_update(system_mode, args.source, args.branch)
         if args.command == "history":
             return _history(system_mode, args.limit)
         if args.command == "logs":
@@ -258,6 +275,65 @@ def _uninstall(system_mode: bool, purge: bool) -> int:
         if not purge
         else "Updater integration and local data removed."
     )
+    return 0
+
+
+def _self_update(system_mode: bool, source_path: str | None, branch: str | None) -> int:
+    from .selfupdate import (
+        SelfUpdateError,
+        current_commit,
+        pull_latest,
+        refresh_integration,
+        reinstall,
+        resolve_source,
+    )
+
+    paths = system_paths() if system_mode else user_paths()
+    if system_mode:
+        _require_root("self-update")
+    home = Path.home()
+    scope = "system" if system_mode else "user"
+    logger = configure_logging(paths.log_file, private=not system_mode)
+    try:
+        source = resolve_source(
+            home,
+            system_mode=system_mode,
+            source_path=source_path,
+            branch=branch,
+        )
+    except SelfUpdateError as exc:
+        logger.info("self-update rejected: %s", exc)
+        print(f"user-updater: {exc}", file=sys.stderr)
+        return 1
+
+    logger.info(
+        "self-update started (scope=%s source=%s branch=%s).",
+        scope,
+        source.path,
+        source.branch,
+    )
+    try:
+        previous_commit = current_commit(source.path)
+        new_commit = pull_latest(source, on_log=logger.info)
+        if new_commit == previous_commit:
+            logger.info("self-update found no new commits; nothing to reinstall.")
+            print(f"Already up to date at {new_commit[:12]}.")
+            return 0
+        logger.info(
+            "Reinstalling from %s (%s -> %s).",
+            source.path,
+            previous_commit[:12],
+            new_commit[:12],
+        )
+        reinstall(source, on_log=logger.info)
+        refresh_integration(source, on_log=logger.info)
+    except (SelfUpdateError, OSError) as exc:
+        logger.exception("self-update failed.")
+        print(f"user-updater: {exc}", file=sys.stderr)
+        return 1
+
+    logger.info("self-update completed (%s -> %s).", previous_commit[:12], new_commit[:12])
+    print(f"Updater updated from {previous_commit[:12]} to {new_commit[:12]}.")
     return 0
 
 

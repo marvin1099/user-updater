@@ -97,6 +97,7 @@ Run these as `user-updater <command>`:
 | Start system updates immediately | `run-now --system` (root only) | — |
 | Start personal-tool updates immediately | `run-user-tools-now --system` (root only; all active users) | `run-now --user` (this user's tools) |
 | Schedule a personal-tool prompt now | Admin settings | `schedule-prompt --user` |
+| Update the installed app from its git source | `self-update --system` (root) | `self-update --user` |
 | Run one scheduler check | `tick --system` (normally systemd) | — |
 | Install or remove integration | `install --system`, `uninstall --system` | `install --user`, `uninstall --user` |
 
@@ -107,6 +108,15 @@ Add `--output FILE` to export logs. Add `--purge` to uninstall to also remove th
 `schedule-prompt --user` creates a real prompt for this account without starting updates
 immediately. The response window and allowed delays apply; an overdue postponement resumes on
 the next timer check after the computer is back on.
+
+`self-update` updates the installed app from a git clone you control. Because `uv tool install`
+copies the code, the installer cannot know where the original clone lives, so record it once with
+`--source /path/to/git/clone` (optionally `--branch`); the choice is stored in the corresponding
+system or private user state directory. Later runs fetch and fast-forward that clone, reinstall
+the tool environment with `uv`, and refresh the units and autostart entry. System scope requires
+a root-owned, non-writable clone and administrator privileges. For this machine the recorded
+source is `/opt/user-updater/source-81ec9f3`, so `sudo user-updater self-update --system`
+performs the whole update.
 
 After a successful system update, the desktop client recommends a reboot and offers a
 **Reboot now** button. The recommendation clears on the next boot even if the computer is
