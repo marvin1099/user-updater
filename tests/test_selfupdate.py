@@ -55,9 +55,12 @@ def test_resolve_source_records_and_persists_a_new_source(monkeypatch, tmp_path:
     clone.mkdir()
     (clone / ".git").mkdir()
     _fake_git_run(monkeypatch)
+    home = tmp_path / "home"
+    base_dir = tmp_path / "base"
 
     source = selfupdate.resolve_source(
-        tmp_path / "home",
+        home,
+        base_dir,
         system_mode=False,
         source_path=clone,
         branch=None,
@@ -66,9 +69,9 @@ def test_resolve_source_records_and_persists_a_new_source(monkeypatch, tmp_path:
     assert source.scope == "user"
     assert source.path == clone.resolve()
     assert source.branch == "main"
-    assert source.tool_dir == tmp_path / "home" / ".local/share/uv/tools"
-    assert source.bin_dir == tmp_path / "home" / ".local/bin"
-    receipt = selfupdate.receipt_path(tmp_path / "home", system_mode=False)
+    assert source.tool_dir == home / ".local/share/uv/tools"
+    assert source.bin_dir == home / ".local/bin"
+    receipt = selfupdate.receipt_path(base_dir)
     assert receipt.is_file()
     assert receipt.stat().st_mode & 0o777 == 0o600
     saved = json.loads(receipt.read_text(encoding="utf-8"))
@@ -76,7 +79,7 @@ def test_resolve_source_records_and_persists_a_new_source(monkeypatch, tmp_path:
 
     # A later resolve without --source loads the recorded receipt.
     again = selfupdate.resolve_source(
-        tmp_path / "home", system_mode=False, source_path=None, branch=None
+        home, base_dir, system_mode=False, source_path=None, branch=None
     )
     assert again == source
 
@@ -84,8 +87,57 @@ def test_resolve_source_records_and_persists_a_new_source(monkeypatch, tmp_path:
 def test_resolve_source_without_receipt_gives_guidance(tmp_path: Path) -> None:
     with pytest.raises(SelfUpdateError, match="--source"):
         selfupdate.resolve_source(
-            tmp_path / "home", system_mode=False, source_path=None, branch=None
+            tmp_path / "home",
+            tmp_path / "base",
+            system_mode=False,
+            source_path=None,
+            branch=None,
         )
+
+
+def test_missing_recorded_source_is_reported_not_failed(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    base_dir = tmp_path / "base"
+    selfupdate.save_receipt(
+        selfupdate.receipt_path(base_dir),
+        InstallSource(
+            scope="user",
+            path=tmp_path / "vanished",
+            branch="main",
+            tool_dir=tmp_path / "tools",
+            bin_dir=tmp_path / "bin",
+        ),
+        private=True,
+    )
+
+    with pytest.raises(selfupdate.SourceMissingError, match="no longer exists"):
+        selfupdate.resolve_source(
+            home, base_dir, system_mode=False, source_path=None, branch=None
+        )
+
+
+def test_cli_self_update_treats_missing_source_as_skip(monkeypatch, tmp_path: Path) -> None:
+    home = tmp_path / "marvin"
+    home.mkdir()
+    paths = _self_update_paths(tmp_path)
+    logger = _Logger()
+    monkeypatch.setattr(cli, "user_paths", lambda: paths)
+    monkeypatch.setattr(cli, "configure_logging", lambda *_args, **_kwargs: logger)
+    monkeypatch.setattr(cli.Path, "home", lambda: home)
+    selfupdate.save_receipt(
+        selfupdate.receipt_path(paths.state.parent),
+        InstallSource(
+            scope="user",
+            path=tmp_path / "vanished",
+            branch="main",
+            tool_dir=tmp_path / "tools",
+            bin_dir=tmp_path / "bin",
+        ),
+        private=True,
+    )
+
+    assert cli._self_update(system_mode=False, source_path=None, branch=None) == 0
+    assert any("self-update skipped" in str(record[0]) for record in logger.records)
 
 
 def test_system_self_update_rejects_user_writable_clones(monkeypatch, tmp_path: Path) -> None:
@@ -256,3 +308,135 @@ def test_cli_self_update_skips_reinstall_when_already_current(
 
     assert reinstalled == []
     assert any("no new commits" in str(record[-1]) for record in logger.records)
+
+
+def _receipt(tmp_path: Path, *, source_name: str = "clone") -> InstallSource:
+    return InstallSource(
+        scope="user",
+        path=tmp_path / source_name,
+        branch="main",
+        tool_dir=tmp_path / "tools",
+        bin_dir=tmp_path / "bin",
+    )
+
+
+def test_auto_self_update_does_nothing_without_a_receipt(
+    monkeypatch, tmp_path: Path
+) -> None:
+    paths = _self_update_paths(tmp_path)
+    logger = _Logger()
+    monkeypatch.setattr(cli, "user_paths", lambda: paths)
+    pulled: list[bool] = []
+    monkeypatch.setattr(
+        selfupdate, "pull_latest", lambda *_args, **_kwargs: pulled.append(True) or "new"
+    )
+
+    cli._auto_self_update(system_mode=False, logger=logger)
+
+    assert pulled == []
+    assert not selfupdate.auto_marker_path(paths.state.parent).exists()
+
+
+def test_auto_self_update_respects_the_daily_throttle(monkeypatch, tmp_path: Path) -> None:
+    paths = _self_update_paths(tmp_path)
+    logger = _Logger()
+    base_dir = paths.state.parent
+    selfupdate.save_receipt(selfupdate.receipt_path(base_dir), _receipt(tmp_path), private=True)
+    selfupdate.record_auto_update(base_dir, private=True)
+    monkeypatch.setattr(cli, "user_paths", lambda: paths)
+    pulled: list[bool] = []
+    monkeypatch.setattr(
+        selfupdate, "pull_latest", lambda *_args, **_kwargs: pulled.append(True) or "new"
+    )
+
+    cli._auto_self_update(system_mode=False, logger=logger)
+
+    assert pulled == []
+
+
+def test_auto_self_update_skips_when_the_source_path_is_missing(
+    monkeypatch, tmp_path: Path
+) -> None:
+    paths = _self_update_paths(tmp_path)
+    logger = _Logger()
+    base_dir = paths.state.parent
+    selfupdate.save_receipt(
+        selfupdate.receipt_path(base_dir),
+        _receipt(tmp_path, source_name="vanished"),
+        private=True,
+    )
+    monkeypatch.setattr(cli, "user_paths", lambda: paths)
+    pulled: list[bool] = []
+    monkeypatch.setattr(
+        selfupdate, "pull_latest", lambda *_args, **_kwargs: pulled.append(True) or "new"
+    )
+
+    cli._auto_self_update(system_mode=False, logger=logger)
+
+    assert pulled == []
+    assert any("is missing" in str(record[0]) for record in logger.records)
+    assert selfupdate.auto_marker_path(base_dir).exists()
+
+
+def test_auto_self_update_updates_reinstalls_and_restarts_the_tick(
+    monkeypatch, tmp_path: Path
+) -> None:
+    paths = _self_update_paths(tmp_path)
+    logger = _Logger()
+    base_dir = paths.state.parent
+    (tmp_path / "clone").mkdir()
+    selfupdate.save_receipt(selfupdate.receipt_path(base_dir), _receipt(tmp_path), private=True)
+    monkeypatch.setattr(cli, "user_paths", lambda: paths)
+    monkeypatch.setattr(selfupdate, "current_commit", lambda _clone: "old-commit")
+    monkeypatch.setattr(selfupdate, "pull_latest", lambda _source, on_log: "new-commit")
+    steps: list[str] = []
+    monkeypatch.setattr(
+        selfupdate, "reinstall", lambda _source, on_log: steps.append("reinstall")
+    )
+    monkeypatch.setattr(
+        selfupdate, "refresh_integration", lambda _source, on_log: steps.append("refresh")
+    )
+    exec_calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(cli.os, "execve", lambda *args: exec_calls.append(args))
+
+    cli._auto_self_update(system_mode=False, logger=logger)
+
+    assert steps == ["reinstall", "refresh"]
+    assert len(exec_calls) == 1
+    assert exec_calls[0][1][-2:] == ["tick", "--user"]
+    assert selfupdate.auto_marker_path(base_dir).exists()
+    assert any(
+        "Automatic self-update completed" in str(record[0]) for record in logger.records
+    )
+
+
+def test_auto_self_update_survives_update_failures(monkeypatch, tmp_path: Path) -> None:
+    paths = _self_update_paths(tmp_path)
+    logger = _Logger()
+    base_dir = paths.state.parent
+    selfupdate.save_receipt(selfupdate.receipt_path(base_dir), _receipt(tmp_path), private=True)
+    monkeypatch.setattr(cli, "user_paths", lambda: paths)
+    monkeypatch.setattr(selfupdate, "current_commit", lambda _clone: "old-commit")
+
+    def failing_pull(_source, on_log) -> str:
+        raise selfupdate.SelfUpdateError("git fetch failed")
+
+    monkeypatch.setattr(selfupdate, "pull_latest", failing_pull)
+    exec_calls: list[object] = []
+    monkeypatch.setattr(cli.os, "execve", lambda *args: exec_calls.append(args))
+
+    cli._auto_self_update(system_mode=False, logger=logger)
+
+    assert exec_calls == []
+    assert any("Automatic self-update skipped" in str(record[0]) for record in logger.records)
+
+
+def test_auto_update_marker_gates_a_daily_check(tmp_path: Path) -> None:
+    from datetime import datetime
+
+    base_dir = tmp_path / "base"
+    assert selfupdate.auto_update_due(base_dir)
+    now = datetime.now().astimezone()
+    selfupdate.record_auto_update(base_dir, now=now, private=True)
+    assert not selfupdate.auto_update_due(base_dir)
+    assert selfupdate.auto_update_due(base_dir, now=now + selfupdate.AUTO_UPDATE_INTERVAL)

@@ -116,7 +116,12 @@ system or private user state directory. Later runs fetch and fast-forward that c
 the tool environment with `uv`, and refresh the units and autostart entry. System scope requires
 a root-owned, non-writable clone and administrator privileges. For this machine the recorded
 source is `/opt/user-updater/source-81ec9f3`, so `sudo user-updater self-update --system`
-performs the whole update.
+performs the whole update. A recorded source that has disappeared is reported and skipped, not
+treated as an error; rerun with `--source` to point at a new clone.
+
+The scheduler runs the same self-update automatically at most once per day before its update
+work. After applying an update, the running scheduler check restarts itself with the new version
+so updates execute on the latest code; failures are logged and never block the scheduled run.
 
 After a successful system update, the desktop client recommends a reboot and offers a
 **Reboot now** button. The recommendation clears on the next boot even if the computer is

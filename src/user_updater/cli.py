@@ -281,6 +281,7 @@ def _uninstall(system_mode: bool, purge: bool) -> int:
 def _self_update(system_mode: bool, source_path: str | None, branch: str | None) -> int:
     from .selfupdate import (
         SelfUpdateError,
+        SourceMissingError,
         current_commit,
         pull_latest,
         refresh_integration,
@@ -297,10 +298,16 @@ def _self_update(system_mode: bool, source_path: str | None, branch: str | None)
     try:
         source = resolve_source(
             home,
+            paths.state.parent,
             system_mode=system_mode,
             source_path=source_path,
             branch=branch,
         )
+    except SourceMissingError as exc:
+        # A vanished source is a skip, not a failure; nothing can be updated.
+        logger.info("self-update skipped: %s", exc)
+        print(f"user-updater: {exc}")
+        return 0
     except SelfUpdateError as exc:
         logger.info("self-update rejected: %s", exc)
         print(f"user-updater: {exc}", file=sys.stderr)
@@ -337,11 +344,70 @@ def _self_update(system_mode: bool, source_path: str | None, branch: str | None)
     return 0
 
 
+def _auto_self_update(system_mode: bool, logger) -> None:
+    """Best-effort daily self-update before scheduled work; never blocks the tick."""
+    from . import selfupdate as su
+
+    paths = system_paths() if system_mode else user_paths()
+    base_dir = paths.state.parent
+    try:
+        source = su.load_receipt(su.receipt_path(base_dir))
+        if source is None:
+            logger.debug("No recorded installation source; skipping automatic self-update.")
+            return
+        if not su.auto_update_due(base_dir):
+            return
+        su.record_auto_update(base_dir, private=not system_mode)
+        if not source.path.exists():
+            logger.info(
+                "Automatic self-update skipped: recorded source %s is missing.",
+                source.path,
+            )
+            return
+        logger.info(
+            "Automatic self-update check started (source=%s branch=%s).",
+            source.path,
+            source.branch,
+        )
+        previous_commit = su.current_commit(source.path)
+        new_commit = su.pull_latest(source, on_log=logger.info)
+        if new_commit == previous_commit:
+            logger.info("Automatic self-update found no new commits.")
+            return
+        logger.info(
+            "Automatic self-update updating (%s -> %s).",
+            previous_commit[:12],
+            new_commit[:12],
+        )
+        su.reinstall(source, on_log=logger.info)
+        su.refresh_integration(source, on_log=logger.info)
+    except Exception as exc:  # noqa: BLE001 - the tick must proceed regardless
+        logger.info("Automatic self-update skipped: %s", exc)
+        return
+
+    logger.info(
+        "Automatic self-update completed (%s -> %s).",
+        previous_commit[:12],
+        new_commit[:12],
+    )
+    arguments = [
+        str(source.bin_dir / "user-updater"),
+        "tick",
+        "--system" if system_mode else "--user",
+    ]
+    logger.info("Restarting the update run with the updated version.")
+    try:
+        os.execve(arguments[0], arguments, os.environ)
+    except OSError as exc:
+        logger.info("Continuing with the running version: %s", exc)
+
+
 def _tick(system_mode: bool) -> int:
     paths = system_paths() if system_mode else user_paths()
     if system_mode:
         _require_root("machine-wide update service")
     logger = configure_logging(paths.log_file, private=not system_mode)
+    _auto_self_update(system_mode, logger)
     policy = load_policy(paths.policy if paths.policy.exists() else None)
     jobs: list[tuple[str, UpdateService, StateStore]] = []
     state_mode = 0o644 if system_mode else 0o600

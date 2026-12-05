@@ -7,13 +7,24 @@ import os
 import shutil
 import subprocess
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 
 RECEIPT_NAME = "install-source.json"
+AUTO_UPDATE_MARKER = "last-self-update.txt"
+AUTO_UPDATE_INTERVAL = timedelta(hours=24)
+
+_GIT_TIMEOUT = 120
+_READ_TIMEOUT = 30
+_REINSTALL_TIMEOUT = 600
 
 
 class SelfUpdateError(ValueError):
     """Raised when the installation source is unusable or not recorded."""
+
+
+class SourceMissingError(SelfUpdateError):
+    """Raised when the recorded installation source no longer exists."""
 
 
 @dataclass(frozen=True)
@@ -27,10 +38,12 @@ class InstallSource:
     bin_dir: Path
 
 
-def receipt_path(home: Path, *, system_mode: bool) -> Path:
-    if system_mode:
-        return Path("/var/lib/user-updater") / RECEIPT_NAME
-    return Path(home) / ".local/state/user-updater" / RECEIPT_NAME
+def receipt_path(base_dir: Path) -> Path:
+    return Path(base_dir) / RECEIPT_NAME
+
+
+def auto_marker_path(base_dir: Path) -> Path:
+    return Path(base_dir) / AUTO_UPDATE_MARKER
 
 
 def default_tool_dirs(home: Path, *, system_mode: bool) -> tuple[Path, Path]:
@@ -72,7 +85,10 @@ def save_receipt(path: Path, source: InstallSource, *, private: bool) -> None:
 def require_trusted_clone(path: Path, *, system_mode: bool) -> Path:
     """Reject clones that could hand root (or another user) attacker-controlled code."""
     clone = Path(path).expanduser().resolve()
-    metadata = clone.stat()
+    try:
+        metadata = clone.stat()
+    except OSError as exc:
+        raise SelfUpdateError(f"cannot access the requested source {clone}: {exc}") from exc
     if system_mode:
         if metadata.st_uid != 0 or metadata.st_mode & 0o022:
             raise SelfUpdateError(
@@ -94,28 +110,23 @@ def require_trusted_clone(path: Path, *, system_mode: bool) -> Path:
 
 
 def detect_branch(clone: Path) -> str:
-    result = subprocess.run(
+    result = _run(
         ["git", "-C", str(clone), "rev-parse", "--abbrev-ref", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
+        timeout=_READ_TIMEOUT,
+        context=f"cannot determine the current branch of {clone}",
     )
-    if result.returncode != 0:
-        raise SelfUpdateError(
-            f"cannot determine the current branch of {clone}: {result.stderr.strip()}"
-        )
     return result.stdout.strip()
 
 
 def resolve_source(
     home: Path,
+    base_dir: Path,
     *,
     system_mode: bool,
     source_path: str | Path | None,
     branch: str | None,
 ) -> InstallSource:
     """Return the source to update from, recording a newly supplied one."""
-    receipt = receipt_path(home, system_mode=system_mode)
     scope = "system" if system_mode else "user"
     if source_path is not None:
         clone = require_trusted_clone(Path(source_path), system_mode=system_mode)
@@ -127,13 +138,18 @@ def resolve_source(
             tool_dir=tool_dir,
             bin_dir=bin_dir,
         )
-        save_receipt(receipt, source, private=not system_mode)
+        save_receipt(receipt_path(base_dir), source, private=not system_mode)
         return source
-    source = load_receipt(receipt)
+    source = load_receipt(receipt_path(base_dir))
     if source is None:
         raise SelfUpdateError(
             "no recorded installation source; run once with "
             "--source /path/to/git/clone to record it"
+        )
+    if not source.path.exists():
+        raise SourceMissingError(
+            f"the recorded installation source {source.path} no longer exists; "
+            "rerun with --source to update it"
         )
     if branch is not None:
         source = InstallSource(
@@ -143,45 +159,38 @@ def resolve_source(
             tool_dir=source.tool_dir,
             bin_dir=source.bin_dir,
         )
-        save_receipt(receipt, source, private=not system_mode)
+        save_receipt(receipt_path(base_dir), source, private=not system_mode)
     return source
 
 
 def current_commit(clone: Path) -> str:
-    result = subprocess.run(
+    result = _run(
         ["git", "-C", str(clone), "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
+        timeout=_READ_TIMEOUT,
+        context=f"cannot read the current commit of {clone}",
     )
-    if result.returncode != 0:
-        raise SelfUpdateError(f"cannot read the current commit of {clone}: {result.stderr.strip()}")
     return result.stdout.strip()
 
 
 def pull_latest(source: InstallSource, on_log) -> str:
     """Fetch and fast-forward the clone; return the new commit."""
     clone = source.path
-    result = subprocess.run(
+    result = _run(
         ["git", "-C", str(clone), "fetch", "origin"],
-        capture_output=True,
-        text=True,
-        check=False,
+        timeout=_GIT_TIMEOUT,
+        context=f"git fetch failed in {clone}",
+        on_log=on_log,
     )
-    _log_lines(on_log, result)
     if result.returncode != 0:
         raise SelfUpdateError(f"git fetch failed in {clone}: {result.stderr.strip()}")
-    result = subprocess.run(
+    result = _run(
         ["git", "-C", str(clone), "pull", "--ff-only", "origin", source.branch],
-        capture_output=True,
-        text=True,
-        check=False,
+        timeout=_GIT_TIMEOUT,
+        context=f"git pull --ff-only failed in {clone}",
+        on_log=on_log,
     )
-    _log_lines(on_log, result)
     if result.returncode != 0:
-        raise SelfUpdateError(
-            f"git pull --ff-only failed in {clone}: {result.stderr.strip()}"
-        )
+        raise SelfUpdateError(f"git pull --ff-only failed in {clone}: {result.stderr.strip()}")
     return current_commit(clone)
 
 
@@ -193,14 +202,13 @@ def reinstall(source: InstallSource, on_log) -> None:
     environment = dict(os.environ)
     environment["UV_TOOL_DIR"] = str(source.tool_dir)
     environment["UV_TOOL_BIN_DIR"] = str(source.bin_dir)
-    result = subprocess.run(
+    result = _run(
         [uv, "tool", "install", "--reinstall", str(source.path)],
-        capture_output=True,
-        text=True,
-        check=False,
+        timeout=_REINSTALL_TIMEOUT,
+        context="uv tool install failed",
+        on_log=on_log,
         env=environment,
     )
-    _log_lines(on_log, result)
     if result.returncode != 0:
         raise SelfUpdateError(f"uv tool install failed: {result.stderr.strip()}")
 
@@ -208,20 +216,58 @@ def reinstall(source: InstallSource, on_log) -> None:
 def refresh_integration(source: InstallSource, on_log) -> None:
     """Run the freshly installed binary's installer to refresh units and entries."""
     arguments = [str(source.bin_dir / "user-updater"), "install", f"--{source.scope}"]
-    result = subprocess.run(
+    result = _run(
         arguments,
-        capture_output=True,
-        text=True,
-        check=False,
+        timeout=_REINSTALL_TIMEOUT,
+        context=f"refreshing the {source.scope} integration failed",
+        on_log=on_log,
     )
-    _log_lines(on_log, result)
     if result.returncode != 0:
         raise SelfUpdateError(
             f"refreshing the {source.scope} integration failed: {result.stderr.strip()}"
         )
 
 
-def _log_lines(on_log, result: subprocess.CompletedProcess[str]) -> None:
-    for line in (result.stdout + result.stderr).splitlines():
-        if line.strip():
-            on_log(line)
+def auto_update_due(base_dir: Path, *, now: datetime | None = None) -> bool:
+    marker = auto_marker_path(base_dir)
+    try:
+        last = datetime.fromisoformat(marker.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return True
+    current = now or datetime.now().astimezone()
+    if last.tzinfo is None:
+        last = last.astimezone()
+    return current - last >= AUTO_UPDATE_INTERVAL
+
+
+def record_auto_update(base_dir: Path, *, now: datetime | None = None, private: bool) -> None:
+    marker = auto_marker_path(base_dir)
+    marker.parent.mkdir(mode=0o700 if private else 0o755, parents=True, exist_ok=True)
+    marker.write_text((now or datetime.now().astimezone()).isoformat(), encoding="utf-8")
+    marker.chmod(0o600 if private else 0o644)
+
+
+def _run(
+    command: list[str],
+    *,
+    timeout: int,
+    context: str,
+    on_log=None,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+            env=env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise SelfUpdateError(f"{context}: timed out after {timeout} seconds") from exc
+    if on_log is not None:
+        for line in (result.stdout + result.stderr).splitlines():
+            if line.strip():
+                on_log(line)
+    return result
