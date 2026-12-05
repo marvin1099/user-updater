@@ -46,6 +46,27 @@ def test_default_policy_matches_product_defaults() -> None:
     assert policy.retry.system.user_manual_attempts == 0
     assert policy.retry.user_tools.automatic_attempts == 2
     assert policy.retry.user_tools.user_manual_attempts == 0
+    assert policy.updates.self_update_source is None
+
+
+def test_self_update_source_round_trips_and_blank_is_off() -> None:
+    raw = policy_to_mapping(load_policy())
+
+    raw["updates"]["self_update_source"] = "/opt/user-updater/source-81ec9f3"
+    policy = validate_policy_data(raw)
+    assert policy.updates.self_update_source == "/opt/user-updater/source-81ec9f3"
+    assert policy_to_mapping(policy)["updates"]["self_update_source"] == (
+        "/opt/user-updater/source-81ec9f3"
+    )
+
+    raw["updates"]["self_update_source"] = "   "
+    assert validate_policy_data(raw).updates.self_update_source is None
+    raw["updates"]["self_update_source"] = None
+    assert validate_policy_data(raw).updates.self_update_source is None
+
+    raw["updates"]["self_update_source"] = 42
+    with pytest.raises(PolicyError, match="self_update_source"):
+        validate_policy_data(raw)
 
 
 def test_automatic_window_positioning_defaults_on_and_can_be_disabled() -> None:

@@ -344,19 +344,25 @@ def _self_update(system_mode: bool, source_path: str | None, branch: str | None)
     return 0
 
 
-def _auto_self_update(system_mode: bool, logger) -> None:
+def _auto_self_update(system_mode: bool, logger, source_setting: str | None) -> None:
     """Best-effort daily self-update before scheduled work; never blocks the tick."""
     from . import selfupdate as su
 
+    if not source_setting:
+        logger.debug("No self-update source is configured; automatic self-update is off.")
+        return
     paths = system_paths() if system_mode else user_paths()
     base_dir = paths.state.parent
     try:
-        source = su.load_receipt(su.receipt_path(base_dir))
-        if source is None:
-            logger.debug("No recorded installation source; skipping automatic self-update.")
-            return
         if not su.auto_update_due(base_dir):
             return
+        source = su.resolve_source(
+            Path.home(),
+            base_dir,
+            system_mode=system_mode,
+            source_path=source_setting,
+            branch=None,
+        )
         su.record_auto_update(base_dir, private=not system_mode)
         if not source.path.exists():
             logger.info(
@@ -407,8 +413,8 @@ def _tick(system_mode: bool) -> int:
     if system_mode:
         _require_root("machine-wide update service")
     logger = configure_logging(paths.log_file, private=not system_mode)
-    _auto_self_update(system_mode, logger)
     policy = load_policy(paths.policy if paths.policy.exists() else None)
+    _auto_self_update(system_mode, logger, policy.updates.self_update_source)
     jobs: list[tuple[str, UpdateService, StateStore]] = []
     state_mode = 0o644 if system_mode else 0o600
 

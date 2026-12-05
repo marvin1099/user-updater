@@ -187,6 +187,17 @@ class AdminSettingsDialog(QDialog):
         form.addRow(self.run_system)
         form.addRow(self.run_user_tools)
 
+        self.self_update_source = QLineEdit()
+        self.self_update_source.setObjectName("selfUpdateSource")
+        self.self_update_source.setPlaceholderText("Not set — automatic self-updates are off")
+        self.self_update_source.setText(policy.updates.self_update_source or "")
+        self.self_update_source.setToolTip(
+            "Path to a local git clone of user-updater. When set, the scheduler checks it at "
+            "most once per day and installs newer versions before updates run. Leave empty "
+            "to disable automatic self-updates; manual `self-update` still works."
+        )
+        form.addRow("Self-update source", self.self_update_source)
+
         system_schedule = QGroupBox("System update schedule")
         system_form = QFormLayout(system_schedule)
         self.day_checks: dict[str, QCheckBox] = {}
@@ -553,6 +564,7 @@ class AdminSettingsDialog(QDialog):
                 run_user_tools=self.run_user_tools.isChecked(),
                 user_tools=tuple(tool for tool in _TOOLS if self.tool_checks[tool].isChecked()),
                 allow_custom_user_tools=self.allow_custom_tools.isChecked(),
+                self_update_source=self.self_update_source.text().strip() or None,
             ),
             retry=replace(
                 self.policy.retry,

@@ -43,6 +43,7 @@ _DEFAULTS: dict[str, Any] = {
         "run_user_tools": True,
         "user_tools": list(_USER_TOOLS),
         "allow_custom_user_tools": True,
+        "self_update_source": None,
     },
     "retry": {
         "system": {
@@ -105,6 +106,7 @@ class UpdatePolicy:
     run_user_tools: bool
     user_tools: tuple[str, ...]
     allow_custom_user_tools: bool
+    self_update_source: str | None
 
 
 @dataclass(frozen=True)
@@ -242,6 +244,7 @@ def policy_to_mapping(policy: Policy) -> dict[str, Any]:
             "run_user_tools": policy.updates.run_user_tools,
             "user_tools": list(policy.updates.user_tools),
             "allow_custom_user_tools": policy.updates.allow_custom_user_tools,
+            "self_update_source": policy.updates.self_update_source,
         },
         "retry": {
             task: {
@@ -501,6 +504,9 @@ def _make_policy(raw: dict[str, Any]) -> Policy:
         allow_custom_user_tools=_boolean(
             updates_raw["allow_custom_user_tools"], "updates.allow_custom_user_tools"
         ),
+        self_update_source=_optional_text(
+            updates_raw["self_update_source"], "updates.self_update_source"
+        ),
     )
 
     retry_raw = raw["retry"]
@@ -587,3 +593,12 @@ def _boolean(value: Any, name: str) -> bool:
     if not isinstance(value, bool):
         raise PolicyError(f"{name} must be true or false")
     return value
+
+
+def _optional_text(value: Any, name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise PolicyError(f"{name} must be a string or empty to disable it")
+    trimmed = value.strip()
+    return trimmed or None

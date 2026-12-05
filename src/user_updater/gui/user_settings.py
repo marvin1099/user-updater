@@ -128,6 +128,17 @@ class UserSettingsDialog(QDialog):
         )
         form.addRow("Window positioning", self.automatic_window_positioning)
 
+        self.self_update_source = QLineEdit()
+        self.self_update_source.setObjectName("selfUpdateSource")
+        self.self_update_source.setPlaceholderText("Not set — automatic self-updates are off")
+        self.self_update_source.setText(policy.updates.self_update_source or "")
+        self.self_update_source.setToolTip(
+            "Path to a local git clone of user-updater. When set, the scheduler checks it at "
+            "most once per day and installs newer versions before personal-tool updates run. "
+            "Leave empty to disable automatic self-updates; manual `self-update` still works."
+        )
+        form.addRow("Self-update source", self.self_update_source)
+
         note = QLabel(
             "Times use this computer's local timezone. Missed scheduled prompts and postponed "
             "updates are picked up when the updater checks again after the computer is off. "
@@ -204,6 +215,7 @@ class UserSettingsDialog(QDialog):
             updates=replace(
                 self.policy.updates,
                 run_user_tools=True,
+                self_update_source=self.self_update_source.text().strip() or None,
             ),
             retry=replace(
                 self.policy.retry,

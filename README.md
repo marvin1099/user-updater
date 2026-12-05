@@ -120,8 +120,12 @@ performs the whole update. A recorded source that has disappeared is reported an
 treated as an error; rerun with `--source` to point at a new clone.
 
 The scheduler runs the same self-update automatically at most once per day before its update
-work. After applying an update, the running scheduler check restarts itself with the new version
-so updates execute on the latest code; failures are logged and never block the scheduled run.
+work. Automatic self-updates are configured by the self-update source path setting: **Admin
+settings** exposes it for system installs and **User settings** for user-only installs. Leaving
+the path empty turns automatic self-updates off; setting it to a git clone path enables them (the
+same result as running `self-update --source` once). After applying an update, the running
+scheduler check restarts itself with the new version so updates execute on the latest code;
+failures are logged and never block the scheduled run.
 
 After a successful system update, the desktop client recommends a reboot and offers a
 **Reboot now** button. The recommendation clears on the next boot even if the computer is

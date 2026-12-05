@@ -18,9 +18,13 @@ def _completed(command: list[str], *, returncode: int = 0, stdout: str = "", std
 class _Logger:
     def __init__(self) -> None:
         self.records: list[tuple[object, ...]] = []
+        self.debug_records: list[tuple[object, ...]] = []
 
     def info(self, *args: object) -> None:
         self.records.append(args)
+
+    def debug(self, *args: object) -> None:
+        self.debug_records.append(args)
 
     def exception(self, *args: object) -> None:
         self.records.append(("exception", *args))
@@ -320,9 +324,7 @@ def _receipt(tmp_path: Path, *, source_name: str = "clone") -> InstallSource:
     )
 
 
-def test_auto_self_update_does_nothing_without_a_receipt(
-    monkeypatch, tmp_path: Path
-) -> None:
+def test_auto_self_update_is_off_without_a_source_setting(monkeypatch, tmp_path: Path) -> None:
     paths = _self_update_paths(tmp_path)
     logger = _Logger()
     monkeypatch.setattr(cli, "user_paths", lambda: paths)
@@ -331,25 +333,34 @@ def test_auto_self_update_does_nothing_without_a_receipt(
         selfupdate, "pull_latest", lambda *_args, **_kwargs: pulled.append(True) or "new"
     )
 
-    cli._auto_self_update(system_mode=False, logger=logger)
+    cli._auto_self_update(system_mode=False, logger=logger, source_setting=None)
 
     assert pulled == []
     assert not selfupdate.auto_marker_path(paths.state.parent).exists()
+    assert any(
+        "automatic self-update is off" in str(record) for record in logger.debug_records
+    )
 
 
 def test_auto_self_update_respects_the_daily_throttle(monkeypatch, tmp_path: Path) -> None:
     paths = _self_update_paths(tmp_path)
     logger = _Logger()
     base_dir = paths.state.parent
-    selfupdate.save_receipt(selfupdate.receipt_path(base_dir), _receipt(tmp_path), private=True)
     selfupdate.record_auto_update(base_dir, private=True)
     monkeypatch.setattr(cli, "user_paths", lambda: paths)
     pulled: list[bool] = []
     monkeypatch.setattr(
         selfupdate, "pull_latest", lambda *_args, **_kwargs: pulled.append(True) or "new"
     )
+    monkeypatch.setattr(
+        selfupdate,
+        "resolve_source",
+        lambda *_args, **_kwargs: pulled.append(True) or _receipt(tmp_path),
+    )
 
-    cli._auto_self_update(system_mode=False, logger=logger)
+    cli._auto_self_update(
+        system_mode=False, logger=logger, source_setting=str(tmp_path / "clone")
+    )
 
     assert pulled == []
 
@@ -359,23 +370,18 @@ def test_auto_self_update_skips_when_the_source_path_is_missing(
 ) -> None:
     paths = _self_update_paths(tmp_path)
     logger = _Logger()
-    base_dir = paths.state.parent
-    selfupdate.save_receipt(
-        selfupdate.receipt_path(base_dir),
-        _receipt(tmp_path, source_name="vanished"),
-        private=True,
-    )
     monkeypatch.setattr(cli, "user_paths", lambda: paths)
     pulled: list[bool] = []
     monkeypatch.setattr(
         selfupdate, "pull_latest", lambda *_args, **_kwargs: pulled.append(True) or "new"
     )
 
-    cli._auto_self_update(system_mode=False, logger=logger)
+    cli._auto_self_update(
+        system_mode=False, logger=logger, source_setting=str(tmp_path / "vanished")
+    )
 
     assert pulled == []
-    assert any("is missing" in str(record[0]) for record in logger.records)
-    assert selfupdate.auto_marker_path(base_dir).exists()
+    assert any("does not exist" in str(record[-1]) for record in logger.records)
 
 
 def test_auto_self_update_updates_reinstalls_and_restarts_the_tick(
@@ -384,8 +390,10 @@ def test_auto_self_update_updates_reinstalls_and_restarts_the_tick(
     paths = _self_update_paths(tmp_path)
     logger = _Logger()
     base_dir = paths.state.parent
-    (tmp_path / "clone").mkdir()
-    selfupdate.save_receipt(selfupdate.receipt_path(base_dir), _receipt(tmp_path), private=True)
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    (clone / ".git").mkdir()
+    _fake_git_run(monkeypatch)
     monkeypatch.setattr(cli, "user_paths", lambda: paths)
     monkeypatch.setattr(selfupdate, "current_commit", lambda _clone: "old-commit")
     monkeypatch.setattr(selfupdate, "pull_latest", lambda _source, on_log: "new-commit")
@@ -399,12 +407,14 @@ def test_auto_self_update_updates_reinstalls_and_restarts_the_tick(
     exec_calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(cli.os, "execve", lambda *args: exec_calls.append(args))
 
-    cli._auto_self_update(system_mode=False, logger=logger)
+    cli._auto_self_update(system_mode=False, logger=logger, source_setting=str(clone))
 
     assert steps == ["reinstall", "refresh"]
     assert len(exec_calls) == 1
     assert exec_calls[0][1][-2:] == ["tick", "--user"]
     assert selfupdate.auto_marker_path(base_dir).exists()
+    # The policy-set source is recorded so manual `self-update` reuses it.
+    assert selfupdate.load_receipt(selfupdate.receipt_path(base_dir)) is not None
     assert any(
         "Automatic self-update completed" in str(record[0]) for record in logger.records
     )
@@ -413,8 +423,10 @@ def test_auto_self_update_updates_reinstalls_and_restarts_the_tick(
 def test_auto_self_update_survives_update_failures(monkeypatch, tmp_path: Path) -> None:
     paths = _self_update_paths(tmp_path)
     logger = _Logger()
-    base_dir = paths.state.parent
-    selfupdate.save_receipt(selfupdate.receipt_path(base_dir), _receipt(tmp_path), private=True)
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    (clone / ".git").mkdir()
+    _fake_git_run(monkeypatch)
     monkeypatch.setattr(cli, "user_paths", lambda: paths)
     monkeypatch.setattr(selfupdate, "current_commit", lambda _clone: "old-commit")
 
@@ -425,7 +437,7 @@ def test_auto_self_update_survives_update_failures(monkeypatch, tmp_path: Path) 
     exec_calls: list[object] = []
     monkeypatch.setattr(cli.os, "execve", lambda *args: exec_calls.append(args))
 
-    cli._auto_self_update(system_mode=False, logger=logger)
+    cli._auto_self_update(system_mode=False, logger=logger, source_setting=str(clone))
 
     assert exec_calls == []
     assert any("Automatic self-update skipped" in str(record[0]) for record in logger.records)

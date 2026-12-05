@@ -85,6 +85,8 @@ def save_receipt(path: Path, source: InstallSource, *, private: bool) -> None:
 def require_trusted_clone(path: Path, *, system_mode: bool) -> Path:
     """Reject clones that could hand root (or another user) attacker-controlled code."""
     clone = Path(path).expanduser().resolve()
+    if not clone.exists():
+        raise SourceMissingError(f"the installation source {clone} does not exist")
     try:
         metadata = clone.stat()
     except OSError as exc:

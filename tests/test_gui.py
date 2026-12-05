@@ -638,6 +638,7 @@ def test_admin_settings_dialog_builds_a_valid_policy_mapping(tmp_path: Path) -> 
     dialog.max_user_tools_deferral.setValue(36)
     dialog.allow_system_deferral.setChecked(True)
     dialog.max_system_deferral.setValue(18)
+    dialog.self_update_source.setText(" /opt/user-updater/source-81ec9f3 ")
     assert not dialog.testing_section.is_expanded()
 
     dialog.show()
@@ -665,6 +666,7 @@ def test_admin_settings_dialog_builds_a_valid_policy_mapping(tmp_path: Path) -> 
     assert mapping["updates"]["run_user_tools"] is False
     assert mapping["schedule"]["automatic_user_tools"] is False
     assert mapping["updates"]["allow_custom_user_tools"] is False
+    assert mapping["updates"]["self_update_source"] == "/opt/user-updater/source-81ec9f3"
     assert "flatpak" not in mapping["updates"]["user_tools"]
     assert mapping["window"]["automatic_positioning"] is False
     assert mapping["network"]["stable_seconds"] == 90
@@ -705,6 +707,15 @@ def test_admin_settings_dialog_builds_a_valid_policy_mapping(tmp_path: Path) -> 
     dialog.deleteLater()
 
 
+def test_admin_self_update_source_blank_is_off(tmp_path: Path) -> None:
+    _application()
+    dialog = AdminSettingsDialog(load_policy())
+
+    assert dialog.self_update_source.text() == ""
+    assert dialog.policy_mapping()["updates"]["self_update_source"] is None
+    dialog.deleteLater()
+
+
 def test_user_settings_save_personal_options_without_changing_system_policy(
     tmp_path: Path,
 ) -> None:
@@ -734,6 +745,7 @@ def test_user_settings_save_personal_options_without_changing_system_policy(
     assert dialog.run_user_now_button.isEnabled()
     assert dialog.test_prompt_button.isEnabled()
     dialog.automatic_window_positioning.setChecked(False)
+    dialog.self_update_source.setText(str(tmp_path / "source"))
     updated = dialog.policy_from_controls()
 
     assert updated.schedule.days == policy.schedule.days
@@ -751,6 +763,7 @@ def test_user_settings_save_personal_options_without_changing_system_policy(
     assert updated.updates.run_user_tools is True
     assert updated.schedule.automatic_user_tools is False
     assert updated.window.automatic_positioning is False
+    assert updated.updates.self_update_source == str(tmp_path / "source")
     assert updated.updates.run_system == policy.updates.run_system
     assert updated.schedule.days == policy.schedule.days
     assert updated.retry.system == policy.retry.system
