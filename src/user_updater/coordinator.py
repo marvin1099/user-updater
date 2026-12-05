@@ -198,6 +198,38 @@ class UpdateCoordinator:
             )
         return now >= due_at
 
+    def scheduled_run_is_imminent(self, now: datetime) -> bool:
+        """Whether this tick would begin the calendar-scheduled update cycle.
+
+        Used to run a self-update from the configured source right before the
+        scheduled work. Retry-triggered and manual runs are not covered.
+        """
+        state = self.state_store.load()
+        if state.phase == "deferred":
+            try:
+                return now >= _parse_datetime(state.deferred_until, "deferred_until")
+            except ValueError:
+                return False
+        if state.phase in {"running", "awaiting_response", "waiting_for_internet"}:
+            return False
+        if state.phase == "failed" and state.retry_after is not None:
+            # Automatic retries follow the retry policy, not the calendar schedule.
+            return False
+        if self.task_id != "system" and not self.policy.schedule.automatic_user_tools:
+            return False
+        if self.task_id != "system" and state.next_scheduled_at is None:
+            # A fresh personal-task state would prompt immediately; that is
+            # catch-up, not a scheduled slot, so no pre-run self-update.
+            return False
+        if state.next_scheduled_at:
+            due_at = _parse_datetime(state.next_scheduled_at, "next_scheduled_at")
+            if due_at.tzinfo is None:
+                due_at = due_at.astimezone()
+            return now >= due_at
+        if self.task_id == "system":
+            return now >= next_scheduled_after(self.policy, now, self.task_id)
+        return False
+
     def run_now(
         self,
         now: datetime,

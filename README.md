@@ -119,8 +119,10 @@ source is `/opt/user-updater/source-81ec9f3`, so `sudo user-updater self-update 
 performs the whole update. A recorded source that has disappeared is reported and skipped, not
 treated as an error; rerun with `--source` to point at a new clone.
 
-The scheduler runs the same self-update automatically at most once per day before its update
-work. Automatic self-updates are configured by the self-update source path setting: **Admin
+The scheduler runs the same self-update automatically **right before a scheduled update cycle
+starts**: for system installs that is the system update schedule (and the personal-tool schedule
+for the per-user jobs the system worker runs); for user-only installs it is the personal-tool
+schedule. Automatic self-updates are configured by the self-update source path setting: **Admin
 settings** exposes it for system installs and **User settings** for user-only installs. Leaving
 the path empty turns automatic self-updates off; setting it to a git clone path enables them (the
 same result as running `self-update --source` once). After applying an update, the running

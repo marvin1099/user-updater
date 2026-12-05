@@ -336,33 +336,9 @@ def test_auto_self_update_is_off_without_a_source_setting(monkeypatch, tmp_path:
     cli._auto_self_update(system_mode=False, logger=logger, source_setting=None)
 
     assert pulled == []
-    assert not selfupdate.auto_marker_path(paths.state.parent).exists()
     assert any(
         "automatic self-update is off" in str(record) for record in logger.debug_records
     )
-
-
-def test_auto_self_update_respects_the_daily_throttle(monkeypatch, tmp_path: Path) -> None:
-    paths = _self_update_paths(tmp_path)
-    logger = _Logger()
-    base_dir = paths.state.parent
-    selfupdate.record_auto_update(base_dir, private=True)
-    monkeypatch.setattr(cli, "user_paths", lambda: paths)
-    pulled: list[bool] = []
-    monkeypatch.setattr(
-        selfupdate, "pull_latest", lambda *_args, **_kwargs: pulled.append(True) or "new"
-    )
-    monkeypatch.setattr(
-        selfupdate,
-        "resolve_source",
-        lambda *_args, **_kwargs: pulled.append(True) or _receipt(tmp_path),
-    )
-
-    cli._auto_self_update(
-        system_mode=False, logger=logger, source_setting=str(tmp_path / "clone")
-    )
-
-    assert pulled == []
 
 
 def test_auto_self_update_skips_when_the_source_path_is_missing(
@@ -412,7 +388,6 @@ def test_auto_self_update_updates_reinstalls_and_restarts_the_tick(
     assert steps == ["reinstall", "refresh"]
     assert len(exec_calls) == 1
     assert exec_calls[0][1][-2:] == ["tick", "--user"]
-    assert selfupdate.auto_marker_path(base_dir).exists()
     # The policy-set source is recorded so manual `self-update` reuses it.
     assert selfupdate.load_receipt(selfupdate.receipt_path(base_dir)) is not None
     assert any(
@@ -441,14 +416,3 @@ def test_auto_self_update_survives_update_failures(monkeypatch, tmp_path: Path) 
 
     assert exec_calls == []
     assert any("Automatic self-update skipped" in str(record[0]) for record in logger.records)
-
-
-def test_auto_update_marker_gates_a_daily_check(tmp_path: Path) -> None:
-    from datetime import datetime
-
-    base_dir = tmp_path / "base"
-    assert selfupdate.auto_update_due(base_dir)
-    now = datetime.now().astimezone()
-    selfupdate.record_auto_update(base_dir, now=now, private=True)
-    assert not selfupdate.auto_update_due(base_dir)
-    assert selfupdate.auto_update_due(base_dir, now=now + selfupdate.AUTO_UPDATE_INTERVAL)

@@ -345,7 +345,7 @@ def _self_update(system_mode: bool, source_path: str | None, branch: str | None)
 
 
 def _auto_self_update(system_mode: bool, logger, source_setting: str | None) -> None:
-    """Best-effort daily self-update before scheduled work; never blocks the tick."""
+    """Self-update from the configured source right before scheduled update work."""
     from . import selfupdate as su
 
     if not source_setting:
@@ -354,8 +354,6 @@ def _auto_self_update(system_mode: bool, logger, source_setting: str | None) -> 
     paths = system_paths() if system_mode else user_paths()
     base_dir = paths.state.parent
     try:
-        if not su.auto_update_due(base_dir):
-            return
         source = su.resolve_source(
             Path.home(),
             base_dir,
@@ -363,13 +361,6 @@ def _auto_self_update(system_mode: bool, logger, source_setting: str | None) -> 
             source_path=source_setting,
             branch=None,
         )
-        su.record_auto_update(base_dir, private=not system_mode)
-        if not source.path.exists():
-            logger.info(
-                "Automatic self-update skipped: recorded source %s is missing.",
-                source.path,
-            )
-            return
         logger.info(
             "Automatic self-update check started (source=%s branch=%s).",
             source.path,
@@ -414,7 +405,6 @@ def _tick(system_mode: bool) -> int:
         _require_root("machine-wide update service")
     logger = configure_logging(paths.log_file, private=not system_mode)
     policy = load_policy(paths.policy if paths.policy.exists() else None)
-    _auto_self_update(system_mode, logger, policy.updates.self_update_source)
     jobs: list[tuple[str, UpdateService, StateStore]] = []
     state_mode = 0o644 if system_mode else 0o600
 
@@ -528,6 +518,17 @@ def _tick(system_mode: bool) -> int:
     if not jobs:
         logger.debug("No update tasks are enabled or due for a logged-in user.")
         return 0
+
+    if policy.updates.self_update_source:
+        now = datetime.now().astimezone()
+        if any(
+            getattr(service, "coordinator", None) is not None
+            and service.coordinator.scheduled_run_is_imminent(now)
+            for _name, service, _store in jobs
+        ):
+            # Right before scheduled update work, bring the installed app
+            # itself up to date; this may re-exec the tick with new code.
+            _auto_self_update(system_mode, logger, policy.updates.self_update_source)
 
     failed = False
     previous_states = {

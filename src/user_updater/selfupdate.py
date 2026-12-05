@@ -7,12 +7,9 @@ import os
 import shutil
 import subprocess
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
 from pathlib import Path
 
 RECEIPT_NAME = "install-source.json"
-AUTO_UPDATE_MARKER = "last-self-update.txt"
-AUTO_UPDATE_INTERVAL = timedelta(hours=24)
 
 _GIT_TIMEOUT = 120
 _READ_TIMEOUT = 30
@@ -40,10 +37,6 @@ class InstallSource:
 
 def receipt_path(base_dir: Path) -> Path:
     return Path(base_dir) / RECEIPT_NAME
-
-
-def auto_marker_path(base_dir: Path) -> Path:
-    return Path(base_dir) / AUTO_UPDATE_MARKER
 
 
 def default_tool_dirs(home: Path, *, system_mode: bool) -> tuple[Path, Path]:
@@ -228,25 +221,6 @@ def refresh_integration(source: InstallSource, on_log) -> None:
         raise SelfUpdateError(
             f"refreshing the {source.scope} integration failed: {result.stderr.strip()}"
         )
-
-
-def auto_update_due(base_dir: Path, *, now: datetime | None = None) -> bool:
-    marker = auto_marker_path(base_dir)
-    try:
-        last = datetime.fromisoformat(marker.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return True
-    current = now or datetime.now().astimezone()
-    if last.tzinfo is None:
-        last = last.astimezone()
-    return current - last >= AUTO_UPDATE_INTERVAL
-
-
-def record_auto_update(base_dir: Path, *, now: datetime | None = None, private: bool) -> None:
-    marker = auto_marker_path(base_dir)
-    marker.parent.mkdir(mode=0o700 if private else 0o755, parents=True, exist_ok=True)
-    marker.write_text((now or datetime.now().astimezone()).isoformat(), encoding="utf-8")
-    marker.chmod(0o600 if private else 0o644)
 
 
 def _run(

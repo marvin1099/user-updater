@@ -407,3 +407,88 @@ def _store_due_now(tmp_path: Path) -> StateStore:
     store = StateStore(tmp_path / "state.json")
     store.save(UpdateState(next_scheduled_at=NOW.isoformat()))
     return store
+
+
+def test_scheduled_run_is_imminent_tracks_the_calendar_slot(tmp_path: Path) -> None:
+    store = _store_due_now(tmp_path)
+    coordinator = UpdateCoordinator(load_policy(), store)
+
+    assert coordinator.scheduled_run_is_imminent(NOW)
+    assert not coordinator.scheduled_run_is_imminent(NOW - timedelta(minutes=1))
+
+    store.save(UpdateState(next_scheduled_at=(NOW + timedelta(days=1)).isoformat()))
+    assert not coordinator.scheduled_run_is_imminent(NOW)
+
+
+def test_scheduled_run_is_imminent_skips_active_and_manual_states(tmp_path: Path) -> None:
+    coordinator = UpdateCoordinator(load_policy(), StateStore(tmp_path / "state.json"))
+
+    for phase in ("running", "awaiting_response", "waiting_for_internet"):
+        store = StateStore(tmp_path / f"{phase}.json")
+        store.save(UpdateState(phase=phase, run_id="run", next_scheduled_at=NOW.isoformat()))
+        assert not coordinator.scheduled_run_is_imminent(NOW)
+
+    # Fresh personal-task state is catch-up, not a scheduled slot.
+    assert not coordinator.scheduled_run_is_imminent(NOW)
+
+    # A due automatic retry follows the retry policy, not the schedule.
+    retry_store = StateStore(tmp_path / "retry.json")
+    retry_store.save(
+        UpdateState(
+            phase="failed",
+            run_id="failed-run",
+            retry_after=NOW.isoformat(),
+            next_scheduled_at=NOW.isoformat(),
+        )
+    )
+    assert not coordinator.scheduled_run_is_imminent(NOW)
+
+
+def test_scheduled_run_is_imminent_honors_disabled_and_rescheduled_states(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace as dataclass_replace
+
+    from user_updater.policy import replace
+
+    policy = load_policy()
+    disabled = dataclass_replace(
+        policy, schedule=replace(policy.schedule, automatic_user_tools=False)
+    )
+    store = StateStore(tmp_path / "disabled.json")
+    store.save(UpdateState(next_scheduled_at=NOW.isoformat()))
+    assert not UpdateCoordinator(disabled, store).scheduled_run_is_imminent(NOW)
+
+    postponed = StateStore(tmp_path / "deferred.json")
+    postponed.save(
+        UpdateState(
+            phase="deferred",
+            run_id="run",
+            deferred_until=(NOW + timedelta(hours=2)).isoformat(),
+            next_scheduled_at=NOW.isoformat(),
+        )
+    )
+    deferred = UpdateCoordinator(load_policy(), postponed)
+    assert not deferred.scheduled_run_is_imminent(NOW)
+    assert deferred.scheduled_run_is_imminent(NOW + timedelta(hours=3))
+
+
+def test_system_scheduled_run_is_imminent_without_persisted_slot(
+    monkeypatch, tmp_path: Path
+) -> None:
+    store = StateStore(tmp_path / "system.json")
+    store.save(UpdateState())  # system tasks fall back to the calendar schedule
+    coordinator = UpdateCoordinator(load_policy(), store, task_id="system")
+
+    monkeypatch.setattr(
+        coordinator_module,
+        "next_scheduled_after",
+        lambda _policy, now, _task: now - timedelta(minutes=1),
+    )
+    assert coordinator.scheduled_run_is_imminent(NOW)
+    monkeypatch.setattr(
+        coordinator_module,
+        "next_scheduled_after",
+        lambda _policy, now, _task: now + timedelta(minutes=1),
+    )
+    assert not coordinator.scheduled_run_is_imminent(NOW)
