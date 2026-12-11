@@ -79,7 +79,7 @@ def test_topgrade_runs_as_the_temporary_builder_and_is_cleaned(tmp_path: Path) -
         "--notify-end",
         "never",
         "--cleanup",
-        "--no-retry",
+        "--no-ask-retry",
     ]
     assert calls[0][1]["user_id"] == manager.account.uid
     assert calls[0][1]["group_id"] == manager.account.gid
@@ -157,7 +157,7 @@ def test_fwupd_and_containers_run_as_root_in_separate_topgrade_passes(
         "--disable",
         "firmware",
         "containers",
-        "--no-retry",
+        "--no-ask-retry",
     ]
     assert builder_options["user_id"] == manager.account.uid
     firmware_command, firmware_options = calls[1]
@@ -172,7 +172,7 @@ def test_fwupd_and_containers_run_as_root_in_separate_topgrade_passes(
         "firmware",
         "--notify-end",
         "never",
-        "--no-retry",
+        "--no-ask-retry",
     ]
     assert "user_id" not in firmware_options
     assert firmware_options["env"]["HOME"] == "/root"
@@ -190,7 +190,7 @@ def test_fwupd_and_containers_run_as_root_in_separate_topgrade_passes(
         "containers",
         "--notify-end",
         "never",
-        "--no-retry",
+        "--no-ask-retry",
     ]
     assert "user_id" not in container_options
     assert container_options["env"]["HOME"] == "/root"
@@ -287,7 +287,7 @@ system_scripts:
     assert [command for command, _kwargs in calls] == [
         [str(scripts[0])],
         [str(scripts[1])],
-        ["/usr/bin/topgrade", "--notify-end", "never", "--cleanup", "--no-retry"],
+        ["/usr/bin/topgrade", "--notify-end", "never", "--cleanup", "--no-ask-retry"],
         [str(scripts[2])],
         [str(scripts[3])],
     ]
@@ -394,7 +394,7 @@ system_scripts:
 
     assert result.returncode != 0
     assert calls == [
-        ["/usr/bin/topgrade", "--notify-end", "never", "--cleanup", "--no-retry"],
+        ["/usr/bin/topgrade", "--notify-end", "never", "--cleanup", "--no-ask-retry"],
         [str(root_after)],
     ]
 
@@ -428,7 +428,7 @@ def test_garuda_uses_full_topgrade_without_a_custom_paru_command(tmp_path: Path)
     assert result.returncode == 0
     assert [call[0] for call in calls] == [
         ["/usr/bin/garuda-update", "--noconfirm"],
-        ["/usr/bin/topgrade", "--notify-end", "never", "--no-retry"],
+        ["/usr/bin/topgrade", "--notify-end", "never", "--no-ask-retry"],
     ]
     garuda_environment = calls[0][1]["env"]
     assert garuda_environment["SKIP_MIRRORLIST"] == "1"

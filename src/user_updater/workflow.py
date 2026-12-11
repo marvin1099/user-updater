@@ -367,7 +367,7 @@ class UpdateWorkflow:
             # The builder intentionally has no general-purpose privilege grant.
             # Defer system firmware and Docker daemon access to the root worker.
             command.extend(("--disable", *privileged_steps))
-        command.append("--no-retry")
+        command.append("--no-ask-retry")
         result = self.runner(command, **options)
 
         if fwupdmgr is not None:
@@ -396,7 +396,7 @@ class UpdateWorkflow:
                         "firmware",
                         "--notify-end",
                         "never",
-                        "--no-retry",
+                        "--no-ask-retry",
                     ],
                     on_output=on_output,
                     on_idle=on_idle,
@@ -453,7 +453,7 @@ class UpdateWorkflow:
                             "containers",
                             "--notify-end",
                             "never",
-                            "--no-retry",
+                            "--no-ask-retry",
                         ],
                         on_output=on_output,
                         on_idle=on_idle,
