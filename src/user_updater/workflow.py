@@ -323,7 +323,7 @@ class UpdateWorkflow:
         self,
         account: BuilderAccount,
         executable: str,
-        environment: dict[str, str],
+        builder_environment: dict[str, str],
         on_output: Output,
         on_idle: Callable[[float], None] | None,
         on_progress: Progress | None,
@@ -332,10 +332,12 @@ class UpdateWorkflow:
         cleanup: bool = True,
     ) -> CommandResult:
         on_output(f"Running topgrade as temporary builder {account.name}.")
+        # Topgrade's major-release prompt needs a terminal even with --yes.
+        unattended_environment = {"TOPGRADE_SKIP_BRKC_NOTIFY": "true"}
         options: dict[str, object] = {
             "on_output": on_output,
             "on_idle": on_idle,
-            "env": environment,
+            "env": builder_environment | unattended_environment,
             "cwd": account.home,
             "user_id": account.uid,
             "group_id": account.gid,
@@ -402,7 +404,7 @@ class UpdateWorkflow:
                     on_idle=on_idle,
                     on_progress=on_progress,
                     on_progress_end=on_progress_end,
-                    env=_root_script_environment(),
+                    env=_root_script_environment() | unattended_environment,
                     cwd=Path("/"),
                 )
             finally:
@@ -429,7 +431,7 @@ class UpdateWorkflow:
                 with tempfile.TemporaryDirectory(
                     dir="/tmp", prefix="user-updater-docker-config-"
                 ) as docker_config:
-                    environment = _root_script_environment()
+                    environment = _root_script_environment() | unattended_environment
                     for variable in (
                         "DOCKER_HOST",
                         "DOCKER_CONTEXT",

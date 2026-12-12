@@ -352,6 +352,54 @@ def test_tick_logs_status_when_a_task_state_changes(monkeypatch, tmp_path: Path)
     )
 
 
+@pytest.mark.parametrize(
+    ("phase", "action", "returncode"),
+    [
+        ("awaiting_response", TickAction.RUN, 1),
+        ("running", TickAction.RECOVERED_INTERRUPTED_RUN, None),
+    ],
+)
+def test_tick_reports_a_failed_update_only_when_it_happens(
+    monkeypatch, tmp_path: Path, phase: str, action: TickAction, returncode: int | None
+) -> None:
+    paths = AppPaths(
+        policy=tmp_path / "project.yaml",
+        state=tmp_path / "state.json",
+        user_state_dir=tmp_path / "users",
+        builder_home=tmp_path / "builders",
+        sudoers=tmp_path / "sudoers",
+        request=tmp_path / "request.json",
+        log_file=tmp_path / "updater.log",
+    )
+    paths.policy.write_text("updates:\n  run_user_tools: false\n", encoding="utf-8")
+    store = StateStore(paths.state)
+    store.save(
+        UpdateState(
+            phase=phase,
+            run_id="system-run",
+            response_deadline="2000-01-01T00:00:00+00:00",
+        )
+    )
+    logger = _Logger()
+    monkeypatch.setattr(cli, "system_paths", lambda: paths)
+    monkeypatch.setattr(cli, "_require_root", lambda _action: None)
+    monkeypatch.setattr(cli, "configure_logging", lambda *_args, **_kwargs: logger)
+    monkeypatch.setattr(cli, "local_request_homes", lambda: [])
+    monkeypatch.setattr(cli, "InternetStabilityGate", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        cli.UpdateWorkflow, "run", lambda *_args, **_kwargs: SimpleNamespace(returncode=1)
+    )
+
+    assert cli.main(["tick", "--system"]) == 1
+    failed_state = store.load()
+    assert failed_state.phase == "failed"
+    assert failed_state.returncode == returncode
+    assert any(record[1:4] == ("system", action.value, "failed") for record in logger.records)
+
+    assert cli.main(["tick", "--system"]) == 0
+    assert store.load() == failed_state
+
+
 def test_system_install_persists_the_canonical_executable_path(
     monkeypatch, tmp_path: Path
 ) -> None:

@@ -625,7 +625,11 @@ def _tick(system_mode: bool) -> int:
                     state.message,
                 )
             failed = failed or action is TickAction.RECOVERED_INTERRUPTED_RUN
-            failed = failed or (state.phase == "failed" and state.returncode not in (None, 0))
+            failed = failed or (
+                action is TickAction.RUN
+                and state.phase == "failed"
+                and state.returncode not in (None, 0)
+            )
     return int(failed)
 
 

@@ -103,9 +103,11 @@ def test_fwupd_and_containers_run_as_root_in_separate_topgrade_passes(
     monkeypatch.setenv("DOCKER_HOST", "tcp://remote.example:2375")
     monkeypatch.setenv("DOCKER_CONTEXT", "remote-context")
     monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path / "remote-docker-config"))
+    monkeypatch.setenv("TOPGRADE_SKIP_BRKC_NOTIFY", "false")
 
     def runner(command: list[str], **kwargs: object) -> CommandResult:
         calls.append((command, kwargs))
+        assert kwargs["env"]["TOPGRADE_SKIP_BRKC_NOTIFY"] == "true"
         if "--only" in command:
             config_path = Path(command[command.index("--config") + 1])
             assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
@@ -204,6 +206,7 @@ def test_fwupd_and_containers_run_as_root_in_separate_topgrade_passes(
     assert not firmware_configs[0].exists()
     assert len(container_configs) == 1
     assert not container_configs[0].exists()
+    assert os.environ["TOPGRADE_SKIP_BRKC_NOTIFY"] == "false"
 
 
 def test_root_firmware_failure_is_reported_and_builder_is_cleaned(tmp_path: Path) -> None:
