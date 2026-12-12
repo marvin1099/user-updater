@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEventLoop, Qt, QTime, QTimer
@@ -1064,7 +1066,10 @@ def test_admin_helper_session_reuses_one_process_for_multiple_actions(tmp_path: 
     parent.deleteLater()
 
 
-def test_system_window_keeps_system_and_user_responses_separate(tmp_path: Path) -> None:
+@pytest.mark.parametrize("system_choice", [1, "now"])
+def test_system_window_keeps_system_and_user_responses_separate(
+    tmp_path: Path, system_choice: int | str
+) -> None:
     _application()
     home = tmp_path / "alice"
     home.mkdir()
@@ -1105,16 +1110,26 @@ def test_system_window_keeps_system_and_user_responses_separate(tmp_path: Path) 
     assert window.system_panel.run_label.text() == "Run in"
     assert window.user_panel.run_label.text() == "Run in"
     assert window.system_panel.countdown.text().startswith("Autostarts in:")
-    assert window.system_panel.defer_choice.findData("now") == -1
-    window.system_panel.defer_choice.setCurrentIndex(0)
+    window.system_panel.defer_choice.setCurrentIndex(
+        window.system_panel.defer_choice.findData(system_choice)
+    )
+    assert window.system_panel.defer_choice.currentData() == system_choice
+    expected_label = "Run at" if system_choice == "now" else "Run in"
+    assert window.system_panel.run_label.text() == expected_label
     window.system_panel.defer_button.click()
     window.user_panel.defer_choice.setCurrentIndex(1)
     window.user_panel.defer_button.click()
 
-    assert '"run_id":"system-run"' in task_request_path(home, "system").read_text()
-    assert '"hours":1' in task_request_path(home, "system").read_text()
+    system_request = task_request_path(home, "system").read_text()
+    assert '"run_id":"system-run"' in system_request
+    expected_response = '"action":"start_now"' if system_choice == "now" else '"hours":1'
+    assert expected_response in system_request
     assert '"run_id":"user-run"' in task_request_path(home, "user-tools").read_text()
     assert '"hours":4' in task_request_path(home, "user-tools").read_text()
+    raw_policy["interaction"]["allow_system_deferral"] = False
+    window.apply_policy(validate_policy_data(raw_policy))
+    assert window.system_panel.defer_choice.count() == 0
+    assert window.user_panel.defer_choice.findData("now") >= 0
     window.deleteLater()
 
 

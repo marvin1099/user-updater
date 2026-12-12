@@ -44,13 +44,11 @@ class _TaskPanel(QWidget):
         parent: QWidget | None = None,
         *,
         task_id: str = "user-tools",
-        allow_start_now: bool = True,
     ) -> None:
         super().__init__(parent)
         self.title = title
         self.policy = policy
         self.task_id = task_id
-        self.allow_start_now = allow_start_now
         self.request_file = Path(request_file)
         self._state = UpdateState()
         self._request_sent = False
@@ -127,7 +125,7 @@ class _TaskPanel(QWidget):
                 datetime.now().astimezone(),
             )
             options = [(_duration_label(hours), hours) for hours in allowed_hours]
-            if self.allow_start_now:
+            if self.policy.interaction.allows_response(self.task_id):
                 options.append(("now", "now"))
             existing_options = [
                 (self.defer_choice.itemText(index), self.defer_choice.itemData(index))
@@ -187,7 +185,7 @@ class _TaskPanel(QWidget):
         self.run_label.setText("Run at" if self.defer_choice.currentData() == "now" else "Run in")
 
     def _submit_start_now(self) -> None:
-        if not self.allow_start_now:
+        if not self.policy.interaction.allows_response(self.task_id):
             return
         if self._state.run_id is None:
             return
@@ -287,7 +285,6 @@ class UpdaterWindow(QWidget):
                 system_path,
                 self,
                 task_id="system",
-                allow_start_now=False,
             )
         self.user_panel = _TaskPanel(
             "Your user tools",

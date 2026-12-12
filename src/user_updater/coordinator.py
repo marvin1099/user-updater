@@ -437,7 +437,9 @@ class UpdateCoordinator:
             )
             return TickAction.DEFERRED
 
-        if self.task_id != "system" and any(request.action == "start_now" for request in matching):
+        if self.policy.interaction.allows_response(self.task_id) and any(
+            request.action == "start_now" for request in matching
+        ):
             return self._start(state, now)
 
         if now < deadline:

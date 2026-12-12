@@ -978,7 +978,10 @@ def test_service_records_a_run_summary_after_completion(tmp_path: Path) -> None:
     assert records[0].message == "Updates completed."
 
 
-def test_system_task_ignores_reschedules_when_disabled_by_policy(tmp_path: Path) -> None:
+@pytest.mark.parametrize("request_action", ["defer", "start_now"])
+def test_system_task_ignores_responses_when_disabled_by_policy(
+    tmp_path: Path, request_action: str
+) -> None:
     raw_policy = policy_to_mapping(load_policy())
     raw_policy["interaction"]["allow_system_deferral"] = False
     policy = validate_policy_data(raw_policy)
@@ -998,8 +1001,8 @@ def test_system_task_ignores_reschedules_when_disabled_by_policy(tmp_path: Path)
         task_request_path(user_home, "system"),
         UserRequest(
             run_id,
-            "defer",
-            1,
+            request_action,
+            hours=1 if request_action == "defer" else None,
             submitted_at=(NOW + timedelta(minutes=1)).isoformat(),
         ),
     )
@@ -1016,3 +1019,40 @@ def test_system_task_ignores_reschedules_when_disabled_by_policy(tmp_path: Path)
     assert action.value == "waiting_for_response"
     assert state_store.load().phase == "awaiting_response"
     assert not task_request_path(user_home, "system").exists()
+
+
+@pytest.mark.parametrize("request_run_id", ["system-run", "previous-system-run"])
+def test_now_only_starts_the_pending_system_update(tmp_path: Path, request_run_id: str) -> None:
+    home = tmp_path / "alice"
+    home.mkdir()
+    store = StateStore(tmp_path / "system-state.json")
+    store.save(
+        UpdateState(
+            phase="awaiting_response",
+            run_id="system-run",
+            response_deadline=(NOW + timedelta(minutes=5)).isoformat(),
+        )
+    )
+    request_file = task_request_path(home, "system")
+    save_request(request_file, UserRequest(request_run_id, "start_now"))
+    workflow = FakeWorkflow()
+    service = UpdateService(
+        load_policy(),
+        store,
+        workflow,
+        request_homes=lambda: [RequestHome(home, os.getuid())],
+        task_id="system",
+        clock=lambda: NOW + timedelta(minutes=1),
+    )
+
+    action = service.tick()
+
+    if request_run_id == "system-run":
+        assert action.value == "run"
+        assert store.load().phase == "succeeded"
+        assert workflow.calls == 1
+    else:
+        assert action.value == "waiting_for_response"
+        assert store.load().phase == "awaiting_response"
+        assert workflow.calls == 0
+    assert not request_file.exists()

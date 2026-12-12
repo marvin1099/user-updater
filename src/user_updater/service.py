@@ -209,10 +209,7 @@ class UpdateService:
         if state.phase == "awaiting_response":
             requests = self._read_requests(
                 state.run_id,
-                accept=(
-                    self.task_id != "system"
-                    or self.coordinator.policy.interaction.allow_system_deferral
-                ),
+                accept=self.coordinator.policy.interaction.allows_response(self.task_id),
             )
         else:
             requests = []

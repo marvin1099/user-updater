@@ -431,7 +431,9 @@ class AdminSettingsDialog(QDialog):
         self.max_user_tools_deferral = _spin(
             policy.interaction.max_user_tools_deferral_hours, 1, 168
         )
-        self.allow_system_deferral = QCheckBox("Allow users to reschedule system updates")
+        self.allow_system_deferral = QCheckBox(
+            "Allow users to postpone or start pending system updates"
+        )
         self.allow_system_deferral.setChecked(policy.interaction.allow_system_deferral)
         self.max_system_deferral = _spin(policy.interaction.max_system_deferral_hours, 1, 168)
         self.deferral_options = QLineEdit(

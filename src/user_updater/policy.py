@@ -99,6 +99,10 @@ class InteractionPolicy:
     max_user_tools_deferral_hours: int
     max_system_deferral_hours: int
 
+    def allows_response(self, task_id: str) -> bool:
+        """Allow user responses to a pending update; delays have separate limits."""
+        return task_id != "system" or self.allow_system_deferral
+
 
 @dataclass(frozen=True)
 class UpdatePolicy:
