@@ -91,6 +91,29 @@ def test_topgrade_runs_as_the_temporary_builder_and_is_cleaned(tmp_path: Path) -
     assert "Packages updated" in output
 
 
+def test_topgrade_cleanup_can_be_disabled_by_policy(tmp_path: Path) -> None:
+    config = tmp_path / "project.yaml"
+    config.write_text(
+        "version: 1\nupdates:\n  run_user_tools: false\n  topgrade_cleanup: false\n",
+        encoding="utf-8",
+    )
+    manager = FakeBuilderManager(tmp_path / "builders")
+    calls: list[list[str]] = []
+
+    workflow = UpdateWorkflow(
+        policy=load_policy(config),
+        builder_manager=manager,
+        runner=lambda command, **_kwargs: calls.append(command) or CommandResult(0, 1.0, False, ()),
+        which=lambda name, path=None: "/usr/bin/topgrade" if name == "topgrade" else None,
+        session_detector=lambda: [],
+    )
+
+    result = workflow.run(lambda _line: None)
+
+    assert result.returncode == 0
+    assert calls == [["/usr/bin/topgrade", "--notify-end", "never", "--no-ask-retry"]]
+
+
 def test_fwupd_and_containers_run_as_root_in_separate_topgrade_passes(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -431,7 +454,7 @@ def test_garuda_uses_full_topgrade_without_a_custom_paru_command(tmp_path: Path)
     assert result.returncode == 0
     assert [call[0] for call in calls] == [
         ["/usr/bin/garuda-update", "--noconfirm"],
-        ["/usr/bin/topgrade", "--notify-end", "never", "--no-ask-retry"],
+        ["/usr/bin/topgrade", "--notify-end", "never", "--cleanup", "--no-ask-retry"],
     ]
     garuda_environment = calls[0][1]["env"]
     assert garuda_environment["SKIP_MIRRORLIST"] == "1"

@@ -191,8 +191,7 @@ class UpdateWorkflow:
                             on_idle,
                             on_progress,
                             on_progress_end,
-                            # The disposable Garuda builder needs no cache cleanup.
-                            cleanup=not garuda_mode,
+                            cleanup=self.policy.updates.topgrade_cleanup,
                         )
 
                     after_builder = self._run_hook_group(

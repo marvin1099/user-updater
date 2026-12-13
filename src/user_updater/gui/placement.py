@@ -83,12 +83,14 @@ class WindowPlacement:
         title: str,
         margin: int = 20,
         activate_on_show: bool = False,
+        on_top: bool = True,
         enabled: bool = True,
     ) -> None:
         self.window = window
         self.title = title
         self.margin = margin
         self.activate_on_show = activate_on_show
+        self.on_top = on_top
         self.enabled = enabled
         self._layer_shell_enabled = self._configure_layer_shell() if enabled else False
         self._kdotool = (
@@ -105,11 +107,17 @@ class WindowPlacement:
         if not enabled:
             self._kdotool = None
             return
-        if not self._layer_shell_enabled:
-            self._layer_shell_enabled = self._configure_layer_shell()
+        self._layer_shell_enabled = self._configure_layer_shell()
         self._kdotool = (
             shutil.which("kdotool") if is_wayland_session() and is_kde_session() else None
         )
+
+    def set_attention(self, *, on_top: bool, activate: bool) -> None:
+        """Set layer-shell stacking and keyboard activation for future/current shows."""
+        self.on_top = on_top
+        self.activate_on_show = activate
+        if self._layer_shell_enabled:
+            self._layer_shell_enabled = self._configure_layer_shell()
 
     def position_bottom_right(self) -> None:
         if not self.enabled:
@@ -166,6 +174,7 @@ class WindowPlacement:
                     self.window.width(),
                     self.window.height(),
                     self.margin,
+                    int(self.on_top),
                     int(self.activate_on_show),
                 )
             )

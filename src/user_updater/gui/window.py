@@ -21,6 +21,7 @@ from ..policy import Policy
 from ..requests import UserRequest, save_request
 from ..rescheduling import available_reschedule_hours
 from ..state import StateError, StateStore, UpdateState
+from ..window_suppression import WindowSuppressionError, WindowSuppressionStore
 from .placement import WindowPlacement
 
 _DISMISSIBLE_PHASES = frozenset(
@@ -221,6 +222,7 @@ class UpdaterWindow(QWidget):
         system_request_file: Path | None = None,
         admin_enabled: bool = False,
         user_settings_enabled: bool = False,
+        window_suppression_store: WindowSuppressionStore | None = None,
     ) -> None:
         super().__init__(None)
         self.policy = policy
@@ -234,6 +236,13 @@ class UpdaterWindow(QWidget):
         self._current_reboot_recommendation: tuple[str | None, str] | None = None
         self._reboot_reminder_only = False
         self._status_error_dismissed = False
+        self._manual_visibility_override = False
+        self._suppression_active = False
+        self._suppression_until: datetime | None = None
+        self._suppression_error: str | None = None
+        self.window_suppression_store = window_suppression_store
+        self._attention_on_top = policy.window.focus_on_spawn
+        self._attention_activate = policy.window.focus_on_spawn
         self._admin_enabled = admin_enabled
         self._user_settings_enabled = user_settings_enabled
         self._system_retry_requested_for: str | None = None
@@ -243,6 +252,8 @@ class UpdaterWindow(QWidget):
         self._placement = WindowPlacement(
             self,
             title=self.windowTitle(),
+            activate_on_show=policy.window.focus_on_spawn,
+            on_top=policy.window.focus_on_spawn,
             enabled=policy.window.automatic_positioning,
         )
         if start_timer:
@@ -260,11 +271,18 @@ class UpdaterWindow(QWidget):
     ) -> None:
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
+            | (
+                Qt.WindowType.WindowStaysOnTopHint
+                if self.policy.window.focus_on_spawn
+                else Qt.WindowType.Widget
+            )
         )
         self.setAutoFillBackground(True)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(
+            Qt.WidgetAttribute.WA_ShowWithoutActivating,
+            not self.policy.window.focus_on_spawn,
+        )
         self.setMinimumWidth(540)
 
         self.heading = QLabel("System updater" if self.system_state_store else "User updater")
@@ -365,17 +383,68 @@ class UpdaterWindow(QWidget):
             self.system_panel.policy = policy
         self.refresh()
 
+    def _apply_attention(self, *, on_top: bool, activate: bool) -> bool:
+        if (on_top, activate) == (self._attention_on_top, self._attention_activate):
+            return False
+        was_visible = self.isVisible()
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on_top)
+        self._placement.set_attention(on_top=on_top, activate=activate)
+        self._attention_on_top = on_top
+        self._attention_activate = activate
+        if was_visible:
+            self.show()
+            if not activate:
+                QTimer.singleShot(0, self.lower)
+            self.setAttribute(
+                Qt.WidgetAttribute.WA_ShowWithoutActivating,
+                not activate,
+            )
+            QTimer.singleShot(0, self._position_window)
+        else:
+            self.setAttribute(
+                Qt.WidgetAttribute.WA_ShowWithoutActivating,
+                not activate,
+            )
+        return True
+
     def show_status(self) -> None:
         self._full_mode = False
+        self._manual_visibility_override = True
         self._dismissed_runs.clear()
         self._status_error_dismissed = False
         self.refresh()
-        if self._phase != "idle":
+        if self._phase != "idle" or self._suppression_active:
             self.show()
+            self.raise_()
+            self.activateWindow()
             QTimer.singleShot(0, self._position_window)
+        else:
+            self._manual_visibility_override = False
 
     def refresh(self) -> None:
         was_visible = self.isVisible()
+        try:
+            self._suppression_until = (
+                self.window_suppression_store.load_until(
+                    self.policy.window.suppression_options_hours
+                )
+                if self.window_suppression_store is not None
+                else None
+            )
+            self._suppression_error = None
+        except WindowSuppressionError as exc:
+            self._suppression_until = None
+            self._suppression_error = str(exc)
+        self._suppression_active = self._suppression_until is not None
+        manual_show = self._manual_visibility_override and not self._full_mode
+        attention_enabled = manual_show or (
+            self.policy.window.focus_on_spawn and not self._suppression_active
+        )
+        attention_changed = self._apply_attention(
+            on_top=attention_enabled,
+            activate=attention_enabled,
+        )
         startup_refresh = self._startup_refresh
         self._startup_refresh = False
         try:
@@ -399,6 +468,11 @@ class UpdaterWindow(QWidget):
                 self._fit_height_to_contents()
                 if not was_visible or previous_phase != self._phase:
                     QTimer.singleShot(0, self._position_window)
+                    if self._attention_activate:
+                        QTimer.singleShot(0, self.raise_)
+                        QTimer.singleShot(0, self.activateWindow)
+                    else:
+                        QTimer.singleShot(0, self.lower)
             return
 
         self._status_error_dismissed = False
@@ -566,16 +640,33 @@ class UpdaterWindow(QWidget):
             else:
                 self.message.setText("Waiting for the next scheduled update.")
 
+        if self._phase == "idle" and self._suppression_active:
+            self.heading.setText("Update pop-ups are suppressed")
+            self.message.setText(
+                "The update schedule is unchanged. Pop-ups resume "
+                f"{self._format_suppression_end()}."
+            )
+        if self._suppression_error is not None:
+            self.message.setText(
+                f"{self.message.text()}\nQuiet-time preference unavailable: "
+                f"{self._suppression_error}"
+            )
         if self._reboot_reminder_only:
             self.heading.setText("Reboot recommended")
             self.message.setText(
                 "System updates succeeded. Restart the computer to finish applying them."
             )
         self.close_button.setText(
-            "Dismiss reminder" if self._reboot_reminder_only else "Close"
+            "Dismiss reminder"
+            if self._reboot_reminder_only
+            else "Hide"
+            if manual_show and self._phase == "idle" and self._suppression_active
+            else "Close"
         )
         self.close_button.setVisible(
-            self._reboot_reminder_only or self._phase in {"deferred", "succeeded", "failed"}
+            self._reboot_reminder_only
+            or self._phase in {"deferred", "succeeded", "failed"}
+            or (manual_show and self._phase == "idle" and self._suppression_active)
         )
         self.full_button.setVisible(not self._reboot_reminder_only)
         self.admin_button.setVisible(self._admin_enabled and not self._reboot_reminder_only)
@@ -587,15 +678,30 @@ class UpdaterWindow(QWidget):
                 self.system_panel.hide()
             self.user_panel.hide()
         if self._phase == "idle" and not self._reboot_reminder_only:
-            self.hide()
+            if manual_show and self._suppression_active:
+                self.show()
+            else:
+                self.hide()
         elif not self._full_mode:
-            if status_dismissed and not self._reboot_reminder_only:
+            if status_dismissed and not self._reboot_reminder_only and not manual_show:
                 self.hide()
             else:
                 self.show()
                 self._fit_height_to_contents()
-                if not was_visible or previous_phase != self._phase:
+                if not was_visible:
                     QTimer.singleShot(0, self._position_window)
+                    if self._attention_activate:
+                        QTimer.singleShot(0, self.raise_)
+                        QTimer.singleShot(0, self.activateWindow)
+                    else:
+                        QTimer.singleShot(0, self.lower)
+                elif previous_phase != self._phase:
+                    QTimer.singleShot(0, self._position_window)
+                elif attention_changed and self._attention_activate:
+                    QTimer.singleShot(0, self.raise_)
+                    QTimer.singleShot(0, self.activateWindow)
+                elif attention_changed:
+                    QTimer.singleShot(0, self.lower)
 
         if previous_phase != self._phase:
             self.phase_changed.emit(self._phase)
@@ -614,6 +720,10 @@ class UpdaterWindow(QWidget):
 
     def _position_window(self) -> None:
         self._placement.position_bottom_right()
+
+    def _format_suppression_end(self) -> str:
+        until = self._suppression_until
+        return until.astimezone().strftime("%a %b %d at %H:%M") if until else "soon"
 
     @staticmethod
     def _update_retry_button(
@@ -715,6 +825,7 @@ class UpdaterWindow(QWidget):
                 self._dismissed_runs.add((task, state.run_id))
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override name
+        self._manual_visibility_override = False
         if self._reboot_reminder_only:
             if self._current_reboot_recommendation is not None:
                 self._dismissed_reboot_recommendation = self._current_reboot_recommendation

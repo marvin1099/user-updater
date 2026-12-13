@@ -23,11 +23,14 @@ PyObject *configure_window(PyObject *, PyObject *args)
     int width = 0;
     int height = 0;
     int margin = 0;
+    int onTop = 1;
     int activateOnShow = 0;
-    if (!PyArg_ParseTuple(args, "Kiiii", &address, &width, &height, &margin, &activateOnShow)) {
+    if (!PyArg_ParseTuple(
+            args, "Kiiiii", &address, &width, &height, &margin, &onTop, &activateOnShow)) {
         return nullptr;
     }
     if (address == 0 || width <= 0 || height <= 0 || margin < 0
+        || (onTop != 0 && onTop != 1)
         || (activateOnShow != 0 && activateOnShow != 1)) {
         PyErr_SetString(PyExc_ValueError, "invalid widget pointer, size, or margin");
         return nullptr;
@@ -46,7 +49,9 @@ PyObject *configure_window(PyObject *, PyObject *args)
         Py_RETURN_FALSE;
     }
 
-    layerWindow->setLayer(LayerShellQt::Window::LayerTop);
+    layerWindow->setLayer(
+        onTop != 0 ? LayerShellQt::Window::LayerTop : LayerShellQt::Window::LayerBottom
+    );
     LayerShellQt::Window::Anchors anchors;
     anchors |= LayerShellQt::Window::AnchorBottom;
     anchors |= LayerShellQt::Window::AnchorRight;

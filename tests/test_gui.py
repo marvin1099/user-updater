@@ -25,6 +25,7 @@ from user_updater.policy import load_policy, policy_to_mapping, validate_policy_
 from user_updater.requests import task_request_path
 from user_updater.state import StateStore, UpdateState
 from user_updater.tool_preferences import UserToolPreferenceStore
+from user_updater.window_suppression import WindowSuppressionStore
 
 
 def _application() -> QApplication:
@@ -648,6 +649,10 @@ def test_admin_settings_dialog_builds_a_valid_policy_mapping(tmp_path: Path) -> 
     assert "scripts" in dialog.allow_custom_tools.text().lower()
     assert dialog.allow_custom_tools.isChecked()
     assert dialog.allow_custom_tools.parentWidget().title() == "Personal tools available to users"
+    assert dialog.topgrade_cleanup.isChecked()
+    assert "rollback copies" in dialog.topgrade_cleanup.toolTip()
+    assert dialog.focus_on_spawn.isChecked()
+    assert dialog.suppression_options_hours.text() == "1, 4, 24"
     assert dialog.automatic_window_positioning.isChecked()
     assert dialog.internet_stability_seconds.value() == 60
     assert {
@@ -670,6 +675,9 @@ def test_admin_settings_dialog_builds_a_valid_policy_mapping(tmp_path: Path) -> 
     dialog.run_user_tools.setChecked(False)
     dialog.automatic_user_tools.setChecked(False)
     dialog.allow_custom_tools.setChecked(False)
+    dialog.topgrade_cleanup.setChecked(False)
+    dialog.focus_on_spawn.setChecked(False)
+    dialog.suppression_options_hours.setText("2, 8")
     dialog.tool_checks["flatpak"].setChecked(False)
     dialog.system_automatic_retries.setValue(3)
     dialog.system_retry_delay.setValue(20)
@@ -709,6 +717,9 @@ def test_admin_settings_dialog_builds_a_valid_policy_mapping(tmp_path: Path) -> 
     mapping = dialog.policy_mapping()
 
     assert mapping["updates"]["run_user_tools"] is False
+    assert mapping["updates"]["topgrade_cleanup"] is False
+    assert mapping["window"]["focus_on_spawn"] is False
+    assert mapping["window"]["suppression_options_hours"] == [2, 8]
     assert mapping["schedule"]["automatic_user_tools"] is False
     assert mapping["updates"]["allow_custom_user_tools"] is False
     assert mapping["updates"]["self_update_source"] == "/opt/user-updater/source-81ec9f3"
@@ -790,6 +801,7 @@ def test_user_settings_save_personal_options_without_changing_system_policy(
     assert dialog.run_user_now_button.isEnabled()
     assert dialog.test_prompt_button.isEnabled()
     dialog.automatic_window_positioning.setChecked(False)
+    dialog.focus_on_spawn.setChecked(False)
     dialog.self_update_source.setText(str(tmp_path / "source"))
     updated = dialog.policy_from_controls()
 
@@ -808,6 +820,7 @@ def test_user_settings_save_personal_options_without_changing_system_policy(
     assert updated.updates.run_user_tools is True
     assert updated.schedule.automatic_user_tools is False
     assert updated.window.automatic_positioning is False
+    assert updated.window.focus_on_spawn is False
     assert updated.updates.self_update_source == str(tmp_path / "source")
     assert updated.updates.run_system == policy.updates.run_system
     assert updated.schedule.days == policy.schedule.days
@@ -876,6 +889,74 @@ def test_applying_policy_updates_compact_window_placement_preference(tmp_path: P
     )
 
     assert not window._placement.enabled
+    window.deleteLater()
+
+
+def test_suppressed_compact_prompt_shows_in_background_until_manually_opened(
+    tmp_path: Path,
+) -> None:
+    _application()
+    policy = load_policy()
+    state = StateStore(tmp_path / "state.json")
+    state.save(UpdateState(phase="running", run_id="running-update"))
+    suppression = WindowSuppressionStore(
+        tmp_path / "window-suppression.json",
+        owner_uid=os.getuid(),
+    )
+    suppression.suppress_for(1, policy.window.suppression_options_hours)
+    window = UpdaterWindow(
+        policy,
+        state,
+        tmp_path / "request.json",
+        start_timer=False,
+        window_suppression_store=suppression,
+    )
+
+    assert window.phase == "running"
+    assert window.isVisible()
+    assert not window._attention_on_top
+    assert not window._attention_activate
+    assert not window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+    assert window.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+
+    window.show_status()
+
+    assert window._manual_visibility_override
+    assert window._attention_on_top
+    assert window._attention_activate
+    window.deleteLater()
+
+
+def test_full_details_suppression_button_toggles_to_reengage(tmp_path: Path) -> None:
+    _application()
+    policy = load_policy()
+    store = WindowSuppressionStore(
+        tmp_path / "window-suppression.json",
+        owner_uid=os.getuid(),
+    )
+    window = FullDetailsWindow(
+        None,
+        StateStore(tmp_path / "user.json"),
+        system_enabled=False,
+        suppression_options_hours=policy.window.suppression_options_hours,
+        window_suppression_store=store,
+    )
+    changes: list[bool] = []
+    window.window_suppression_changed.connect(lambda: changes.append(True))
+
+    assert window.window_suppression_duration.count() == 3
+    assert window.window_suppression_button.text() == "Suppress"
+    window.window_suppression_button.click()
+
+    assert store.load_until(policy.window.suppression_options_hours) is not None
+    assert window.window_suppression_duration.isHidden()
+    assert window.window_suppression_button.text() == "Re-engage updater"
+    window.window_suppression_button.click()
+
+    assert store.load_until(policy.window.suppression_options_hours) is None
+    assert not window.window_suppression_duration.isHidden()
+    assert window.window_suppression_button.text() == "Suppress"
+    assert changes == [True, True]
     window.deleteLater()
 
 

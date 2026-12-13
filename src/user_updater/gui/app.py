@@ -15,6 +15,7 @@ from ..policy import load_policy
 from ..requests import task_request_path
 from ..state import StateStore
 from ..tool_preferences import UserToolPreferenceStore
+from ..window_suppression import WindowSuppressionStore
 from .admin import open_admin_settings, start_system_retry
 from .full_window import FullDetailsWindow
 from .user_actions import (
@@ -56,6 +57,10 @@ def run_gui(system_mode: bool = False) -> int:
         home / ".config" / "user-updater" / "tool_preferences.json",
         owner_uid=os.getuid(),
     )
+    window_suppression = WindowSuppressionStore(
+        home / ".local/state/user-updater/window-suppression.json",
+        owner_uid=os.getuid(),
+    )
     window = UpdaterWindow(
         policy,
         user_state,
@@ -64,6 +69,7 @@ def run_gui(system_mode: bool = False) -> int:
         system_request_file=system_request,
         admin_enabled=system_mode,
         user_settings_enabled=not system_mode,
+        window_suppression_store=window_suppression,
     )
     full_window = FullDetailsWindow(
         system_state,
@@ -84,11 +90,15 @@ def run_gui(system_mode: bool = False) -> int:
         admin_allows_custom_tools=policy.updates.allow_custom_user_tools,
         user_tool_preferences=user_tool_preferences,
         positioning_enabled=policy.window.automatic_positioning,
+        focus_on_spawn=policy.window.focus_on_spawn,
+        suppression_options_hours=policy.window.suppression_options_hours,
+        window_suppression_store=window_suppression,
     )
 
     def show_full_details() -> None:
         window.set_full_mode(True)
         full_window.reset_section_expansion()
+        full_window.set_manual_attention()
         full_window.show()
         full_window.position_bottom_right()
         full_window.raise_()
@@ -108,6 +118,10 @@ def run_gui(system_mode: bool = False) -> int:
         current_policy = updated_policy
         window.apply_policy(updated_policy)
         full_window.set_positioning_enabled(updated_policy.window.automatic_positioning)
+        full_window.apply_window_policy(
+            focus_on_spawn=updated_policy.window.focus_on_spawn,
+            suppression_options_hours=updated_policy.window.suppression_options_hours,
+        )
         full_window.system_enabled = system_mode and updated_policy.updates.run_system
         full_window.system_manual_retry_limit = updated_policy.retry.system.user_manual_attempts
         full_window.user_manual_retry_limit = updated_policy.retry.user_tools.user_manual_attempts
@@ -141,6 +155,7 @@ def run_gui(system_mode: bool = False) -> int:
     window.system_retry_requested.connect(lambda: start_system_retry(window))
     window.reboot_requested.connect(lambda: request_system_reboot(window))
     full_window.system_retry_requested.connect(lambda: start_system_retry(full_window))
+    full_window.window_suppression_changed.connect(window.refresh)
     full_window.back_requested.connect(return_to_minimal)
     full_window.all_updates_done.connect(finish_full_details)
 
@@ -151,9 +166,12 @@ def run_gui(system_mode: bool = False) -> int:
         menu = QMenu()
         show_action = QAction("Show update status", menu)
         show_action.triggered.connect(window.show_status)
+        details_action = QAction("Open full details", menu)
+        details_action.triggered.connect(show_full_details)
         quit_action = QAction("Quit", menu)
         quit_action.triggered.connect(application.quit)
         menu.addAction(show_action)
+        menu.addAction(details_action)
         menu.addSeparator()
         menu.addAction(quit_action)
         tray.setContextMenu(menu)

@@ -180,11 +180,19 @@ class AdminSettingsDialog(QDialog):
 
         self.run_system = QCheckBox("Run machine-wide system updates")
         self.run_system.setChecked(policy.updates.run_system)
+        self.topgrade_cleanup = QCheckBox("Clean package caches after system updates")
+        self.topgrade_cleanup.setObjectName("topgradeCleanup")
+        self.topgrade_cleanup.setChecked(policy.updates.topgrade_cleanup)
+        self.topgrade_cleanup.setToolTip(
+            "Use Topgrade's --cleanup option. On Arch/Garuda this removes all cached package "
+            "archives, including rollback copies."
+        )
         self.run_user_tools = QCheckBox("Update logged-in users' personal tools")
         self.run_user_tools.setChecked(policy.updates.run_user_tools)
         self.allow_custom_tools = QCheckBox("Allow user-provided update scripts in tools.d")
         self.allow_custom_tools.setChecked(policy.updates.allow_custom_user_tools)
         form.addRow(self.run_system)
+        form.addRow(self.topgrade_cleanup)
         form.addRow(self.run_user_tools)
 
         self.self_update_source = QLineEdit()
@@ -275,7 +283,7 @@ class AdminSettingsDialog(QDialog):
         network_form.addRow(network_note)
         form.addRow(network_group)
 
-        window_group = QGroupBox("Window positioning")
+        window_group = QGroupBox("Window behavior")
         window_layout = QVBoxLayout(window_group)
         self.automatic_window_positioning = QCheckBox("Automatically position updater windows")
         self.automatic_window_positioning.setObjectName("automaticWindowPositioning")
@@ -283,12 +291,31 @@ class AdminSettingsDialog(QDialog):
         self.automatic_window_positioning.setToolTip(
             "Place compact and details windows at the bottom-right of the primary display."
         )
+        self.focus_on_spawn = QCheckBox("Focus and keep updater windows on top when shown")
+        self.focus_on_spawn.setObjectName("focusOnSpawn")
+        self.focus_on_spawn.setChecked(policy.window.focus_on_spawn)
+        self.focus_on_spawn.setToolTip(
+            "Raise and focus automatically shown updater windows. Turn this off to show them "
+            "behind other apps when possible; opening a window manually still works."
+        )
+        self.suppression_options_hours = QLineEdit(
+            ", ".join(str(value) for value in policy.window.suppression_options_hours)
+        )
+        self.suppression_options_hours.setObjectName("windowSuppressionOptions")
+        self.suppression_options_hours.setToolTip(
+            "Quiet-time choices users can select in Full details. This suppresses pop-ups only; "
+            "update schedules and response deadlines are unchanged."
+        )
+        quiet_time_form = QFormLayout()
+        quiet_time_form.addRow("Quiet-time choices (hours)", self.suppression_options_hours)
         window_note = QLabel(
-            "Turn this off to let your desktop compositor or window rules choose the position. "
-            "On layer-shell desktops, restart User Updater for the change to take full effect."
+            "Turn off automatic positioning to let your desktop compositor or window rules choose "
+            "the position. Quiet times apply to this desktop user and can be ended early."
         )
         window_note.setWordWrap(True)
         window_layout.addWidget(self.automatic_window_positioning)
+        window_layout.addWidget(self.focus_on_spawn)
+        window_layout.addLayout(quiet_time_form)
         window_layout.addWidget(window_note)
         form.addRow(window_group)
 
@@ -536,6 +563,14 @@ class AdminSettingsDialog(QDialog):
             )
         except ValueError as exc:
             raise PolicyError("reschedule delays must be comma-separated whole hours") from exc
+        try:
+            suppression_options = tuple(
+                int(value.strip())
+                for value in self.suppression_options_hours.text().split(",")
+                if value.strip()
+            )
+        except ValueError as exc:
+            raise PolicyError("quiet-time choices must be comma-separated whole hours") from exc
 
         updated = replace(
             self.policy,
@@ -565,6 +600,7 @@ class AdminSettingsDialog(QDialog):
                 self.policy.updates,
                 run_system=self.run_system.isChecked(),
                 run_user_tools=self.run_user_tools.isChecked(),
+                topgrade_cleanup=self.topgrade_cleanup.isChecked(),
                 user_tools=tuple(tool for tool in _TOOLS if self.tool_checks[tool].isChecked()),
                 allow_custom_user_tools=self.allow_custom_tools.isChecked(),
                 self_update_source=self.self_update_source.text().strip() or None,
@@ -600,6 +636,8 @@ class AdminSettingsDialog(QDialog):
             window=replace(
                 self.policy.window,
                 automatic_positioning=self.automatic_window_positioning.isChecked(),
+                focus_on_spawn=self.focus_on_spawn.isChecked(),
+                suppression_options_hours=suppression_options,
             ),
             system_scripts=replace(
                 self.policy.system_scripts,
