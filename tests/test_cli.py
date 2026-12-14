@@ -75,11 +75,57 @@ def test_run_user_tools_now_command_dispatches_to_admin_worker(monkeypatch) -> N
     assert observed == [True]
 
 
-def test_schedule_prompt_command_is_user_scoped() -> None:
-    args = cli.build_parser().parse_args(["schedule-prompt", "--user"])
+def test_schedule_prompt_command_requires_and_accepts_a_scope() -> None:
+    parser = cli.build_parser()
+    user_args = parser.parse_args(["schedule-prompt", "--user"])
+    system_args = parser.parse_args(["schedule-prompt", "--system"])
 
-    assert args.command == "schedule-prompt"
-    assert args.user is True
+    assert user_args.command == "schedule-prompt"
+    assert user_args.user is True
+    assert system_args.system is True
+    with pytest.raises(SystemExit):
+        parser.parse_args(["schedule-prompt"])
+
+
+def test_system_schedule_prompt_uses_polkit_helper(monkeypatch, tmp_path: Path, capsys) -> None:
+    executable = tmp_path / "bin" / "user-updater"
+    checked: list[Path] = []
+    observed: list[list[str]] = []
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(cli, "_executable_path", lambda: executable)
+    monkeypatch.setattr(cli, "_require_trusted_system_install", checked.append)
+    monkeypatch.setattr(
+        cli.shutil,
+        "which",
+        lambda name: "/usr/bin/pkexec" if name == "pkexec" else None,
+    )
+
+    def run(command, **_kwargs):
+        observed.append(command)
+        return SimpleNamespace(returncode=0, stdout="Prompt scheduled.\n", stderr="")
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+
+    result = cli.main(["schedule-prompt", "--system"])
+
+    assert result == 0
+    assert checked == [executable]
+    assert observed == [
+        [
+            "/usr/bin/pkexec",
+            str(executable.with_name("user-updater-admin")),
+            "schedule-system-prompt",
+        ]
+    ]
+    assert capsys.readouterr().out == "Prompt scheduled.\n"
+
+
+def test_user_tick_runs_one_user_scheduler_check(monkeypatch) -> None:
+    observed: list[bool] = []
+    monkeypatch.setattr(cli, "_tick", lambda system_mode: observed.append(system_mode) or 7)
+
+    assert cli.main(["tick", "--user"]) == 7
+    assert observed == [False]
 
 
 def test_user_run_now_uses_a_network_gated_personal_worker(
@@ -878,7 +924,7 @@ def test_system_retry_uses_pkexec_instead_of_running_as_the_desktop_user(
     assert "Retry complete." in capsys.readouterr().out
 
 
-def test_non_root_cannot_read_or_export_system_logs(monkeypatch, tmp_path: Path, capsys) -> None:
+def test_non_root_can_read_and_export_system_logs(monkeypatch, tmp_path: Path, capsys) -> None:
     paths = AppPaths(
         policy=tmp_path / "project.yaml",
         state=tmp_path / "state.json",
@@ -888,13 +934,19 @@ def test_non_root_cannot_read_or_export_system_logs(monkeypatch, tmp_path: Path,
         request=tmp_path / "request.json",
         log_file=tmp_path / "root-only.log",
     )
+    paths.log_file.write_text("machine-wide update log\n", encoding="utf-8")
     monkeypatch.setattr(cli, "system_paths", lambda: paths)
+    monkeypatch.setattr(cli, "current_log_path", lambda _path: paths.log_file)
     monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
 
     result = cli.main(["logs", "--system"])
 
-    assert result == 1
-    assert "requires administrator privileges" in capsys.readouterr().err
+    assert result == 0
+    assert "machine-wide update log" in capsys.readouterr().out
+
+    exported = tmp_path / "system-log-export.txt"
+    assert cli.main(["logs", "--system", "--output", str(exported)]) == 0
+    assert exported.read_text(encoding="utf-8") == "machine-wide update log\n"
 
 
 def test_system_status_does_not_print_machine_update_output_for_users(
