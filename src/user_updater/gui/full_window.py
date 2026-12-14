@@ -18,6 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -33,6 +34,7 @@ from ..logging_config import current_log_path
 from ..requests import UserRequest, save_request
 from ..state import StateError, StateStore, UpdateState
 from ..tool_preferences import ToolPreferenceError, UserToolPreferenceStore
+from ..window_suppression import WindowSuppressionError, WindowSuppressionStore
 from .collapsible import CollapsibleSection
 from .placement import WindowPlacement
 
@@ -153,11 +155,12 @@ class _TaskTab(QWidget):
 
 
 class FullDetailsWindow(QWidget):
-    """Titleless, always-on-top details view; closing returns to the minimal window."""
+    """Titleless details view that returns to the compact window when closed."""
 
     back_requested = Signal()
     all_updates_done = Signal()
     system_retry_requested = Signal()
+    window_suppression_changed = Signal()
 
     def __init__(
         self,
@@ -180,6 +183,9 @@ class FullDetailsWindow(QWidget):
         system_history_store: RunHistoryStore | None = None,
         user_history_store: RunHistoryStore | None = None,
         positioning_enabled: bool = True,
+        focus_on_spawn: bool = True,
+        suppression_options_hours: tuple[int, ...] = (1, 4, 24),
+        window_suppression_store: WindowSuppressionStore | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -214,19 +220,30 @@ class FullDetailsWindow(QWidget):
         self._seen_active = False
         self._completion_emitted = False
         self._expanded_active_sections: frozenset[str] | None = None
+        self.focus_on_spawn = focus_on_spawn
+        self._attention_on_top = focus_on_spawn
+        self._attention_activate = focus_on_spawn
+        self.suppression_options_hours = tuple(suppression_options_hours)
+        self.window_suppression_store = window_suppression_store
         self.setWindowTitle("User Updater Details")
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
+            | (
+                Qt.WindowType.WindowStaysOnTopHint
+                if focus_on_spawn
+                else Qt.WindowType.Widget
+            )
         )
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not focus_on_spawn)
         self.setAutoFillBackground(True)
         self.resize(840, 680)
         self.setMinimumSize(640, 500)
         self._placement = WindowPlacement(
             self,
             title=self.windowTitle(),
-            activate_on_show=True,
+            activate_on_show=focus_on_spawn,
+            on_top=focus_on_spawn,
             enabled=positioning_enabled,
         )
 
@@ -302,11 +319,29 @@ class FullDetailsWindow(QWidget):
         self.open_user_log_button.setVisible(self.user_log_file is not None)
         self.open_user_log_button.clicked.connect(self._open_user_tools_log)
 
+        self.window_suppression_status = QLabel("Suppress pop-ups for:")
+        self.window_suppression_status.setObjectName("windowSuppressionStatus")
+        self.window_suppression_duration = QComboBox()
+        self.window_suppression_duration.setObjectName("windowSuppressionDuration")
+        self._set_suppression_options(self.suppression_options_hours)
+        self.window_suppression_button = QPushButton("Suppress")
+        self.window_suppression_button.setObjectName("windowSuppressionButton")
+        self.window_suppression_button.clicked.connect(self._toggle_window_suppression)
+        self.window_suppression_controls = QWidget()
+        suppression_layout = QHBoxLayout(self.window_suppression_controls)
+        suppression_layout.setContentsMargins(0, 0, 0, 0)
+        suppression_layout.addWidget(self.window_suppression_status, stretch=1)
+        suppression_layout.addWidget(self.window_suppression_duration)
+        suppression_layout.addWidget(self.window_suppression_button)
+        self.window_suppression_controls.setVisible(window_suppression_store is not None)
+        self._refresh_window_suppression()
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.addWidget(title)
         layout.addLayout(section_tabs)
         layout.addLayout(sections_layout, stretch=1)
+        layout.addWidget(self.window_suppression_controls)
         controls = QHBoxLayout()
         controls.addStretch(1)
         controls.addWidget(self.back_button)
@@ -321,6 +356,7 @@ class FullDetailsWindow(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
+        self._refresh_window_suppression()
         system_state = self._read_state(
             self.system_state_store,
             self.system_enabled,
@@ -424,6 +460,88 @@ class FullDetailsWindow(QWidget):
     def set_positioning_enabled(self, enabled: bool) -> None:
         """Apply the administrator's automatic-placement preference."""
         self._placement.set_enabled(enabled)
+
+    def apply_window_policy(
+        self,
+        *,
+        focus_on_spawn: bool,
+        suppression_options_hours: tuple[int, ...],
+    ) -> None:
+        """Apply administrator-controlled focus and user quiet-time settings."""
+        self.focus_on_spawn = focus_on_spawn
+        self.suppression_options_hours = tuple(suppression_options_hours)
+        self._set_suppression_options(self.suppression_options_hours)
+        self._apply_attention(on_top=focus_on_spawn, activate=focus_on_spawn)
+        self._refresh_window_suppression()
+
+    def _apply_attention(self, *, on_top: bool, activate: bool) -> None:
+        if (on_top, activate) == (self._attention_on_top, self._attention_activate):
+            return
+        was_visible = self.isVisible()
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on_top)
+        self._placement.set_attention(on_top=on_top, activate=activate)
+        self._attention_on_top = on_top
+        self._attention_activate = activate
+        if was_visible:
+            self.show()
+            QTimer.singleShot(0, self.position_bottom_right)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not activate)
+
+    def set_manual_attention(self) -> None:
+        """Bring a manually opened details window to the front."""
+        self._apply_attention(on_top=True, activate=True)
+
+    def _set_suppression_options(self, options: tuple[int, ...]) -> None:
+        selected = self.window_suppression_duration.currentData()
+        self.window_suppression_duration.clear()
+        for hours in options:
+            label = f"{hours} hour" if hours == 1 else f"{hours} hours"
+            self.window_suppression_duration.addItem(label, hours)
+        selected_index = self.window_suppression_duration.findData(selected)
+        if selected_index >= 0:
+            self.window_suppression_duration.setCurrentIndex(selected_index)
+
+    def _refresh_window_suppression(self) -> None:
+        store = self.window_suppression_store
+        if store is None:
+            return
+        try:
+            until = store.load_until(self.suppression_options_hours)
+        except WindowSuppressionError as exc:
+            self.window_suppression_status.setText(f"Quiet time unavailable: {exc}")
+            self.window_suppression_duration.hide()
+            self.window_suppression_button.setText("Re-engage updater")
+            self.window_suppression_button.setEnabled(False)
+            return
+        self.window_suppression_button.setEnabled(True)
+        if until is None:
+            self.window_suppression_status.setText("Suppress pop-ups for:")
+            self.window_suppression_duration.show()
+            self.window_suppression_button.setText("Suppress")
+        else:
+            local_until = until.astimezone().strftime("%a %b %d at %H:%M")
+            self.window_suppression_status.setText(f"Pop-ups suppressed until {local_until}")
+            self.window_suppression_duration.hide()
+            self.window_suppression_button.setText("Re-engage updater")
+
+    def _toggle_window_suppression(self) -> None:
+        store = self.window_suppression_store
+        if store is None:
+            return
+        try:
+            if store.load_until(self.suppression_options_hours) is not None:
+                store.clear()
+            else:
+                hours = self.window_suppression_duration.currentData()
+                if not isinstance(hours, int):
+                    return
+                store.suppress_for(hours, self.suppression_options_hours)
+        except WindowSuppressionError as exc:
+            self.window_suppression_status.setText(f"Could not update quiet time: {exc}")
+            return
+        self.window_suppression_changed.emit()
+        self.refresh()
 
     @staticmethod
     def _read_state(

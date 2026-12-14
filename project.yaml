@@ -27,6 +27,7 @@ interaction:
 updates:
   run_system: true
   run_user_tools: true
+  topgrade_cleanup: true
   user_tools: [flatpak, pipx, pip, npm, cargo, gem]
   allow_custom_user_tools: true
 
@@ -51,6 +52,10 @@ testing:
 window:
   # Let the desktop compositor or window rules place windows when disabled.
   automatic_positioning: true
+  # Automatic windows may take focus and stay above other apps when shown.
+  focus_on_spawn: true
+  # User-selectable quiet periods for updater pop-ups.
+  suppression_options_hours: [1, 4, 24]
 
 system_scripts:
   # Only executable scripts in matching /etc/user-updater/scripts directories run.

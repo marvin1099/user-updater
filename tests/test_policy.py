@@ -34,6 +34,9 @@ def test_default_policy_matches_product_defaults() -> None:
     assert policy.interaction.max_user_tools_deferral_hours == 48
     assert policy.interaction.max_system_deferral_hours == 24
     assert policy.updates.run_system is True
+    assert policy.window.focus_on_spawn is True
+    assert policy.window.suppression_options_hours == (1, 4, 24)
+    assert policy.updates.topgrade_cleanup is True
     assert policy.window.automatic_positioning is True
     assert policy.system_scripts.before.builder is False
     assert policy.system_scripts.before.root is False
@@ -47,6 +50,26 @@ def test_default_policy_matches_product_defaults() -> None:
     assert policy.retry.user_tools.automatic_attempts == 2
     assert policy.retry.user_tools.user_manual_attempts == 0
     assert policy.updates.self_update_source is None
+
+
+def test_topgrade_cleanup_defaults_on_and_can_be_disabled() -> None:
+    raw = policy_to_mapping(load_policy())
+    assert raw["updates"]["topgrade_cleanup"] is True
+
+    raw["updates"]["topgrade_cleanup"] = False
+    updated = validate_policy_data(raw)
+
+    assert updated.updates.topgrade_cleanup is False
+    assert policy_to_mapping(updated)["updates"]["topgrade_cleanup"] is False
+
+
+@pytest.mark.parametrize("value", [0, 1, "true", None])
+def test_topgrade_cleanup_requires_a_boolean(value: object) -> None:
+    raw = policy_to_mapping(load_policy())
+    raw["updates"]["topgrade_cleanup"] = value
+
+    with pytest.raises(PolicyError, match="updates.topgrade_cleanup"):
+        validate_policy_data(raw)
 
 
 def test_self_update_source_round_trips_and_blank_is_off() -> None:
@@ -79,6 +102,32 @@ def test_automatic_window_positioning_defaults_on_and_can_be_disabled() -> None:
     updated = validate_policy_data(raw)
     assert updated.window.automatic_positioning is False
     assert policy_to_mapping(updated)["window"]["automatic_positioning"] is False
+
+
+def test_window_focus_and_quiet_time_choices_round_trip() -> None:
+    raw = policy_to_mapping(load_policy())
+    assert raw["window"]["focus_on_spawn"] is True
+    assert raw["window"]["suppression_options_hours"] == [1, 4, 24]
+
+    raw["window"]["focus_on_spawn"] = False
+    raw["window"]["suppression_options_hours"] = [2, 8]
+    updated = validate_policy_data(raw)
+
+    assert updated.window.focus_on_spawn is False
+    assert updated.window.suppression_options_hours == (2, 8)
+    assert policy_to_mapping(updated)["window"]["suppression_options_hours"] == [2, 8]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [[], [0], [169], [True], [1, 1], "1, 4"],
+)
+def test_window_quiet_time_choices_must_be_unique_valid_hours(values: object) -> None:
+    raw = policy_to_mapping(load_policy())
+    raw["window"]["suppression_options_hours"] = values
+
+    with pytest.raises(PolicyError, match="window.suppression_options_hours"):
+        validate_policy_data(raw)
 
 
 def test_network_stability_duration_defaults_to_one_minute_and_round_trips() -> None:

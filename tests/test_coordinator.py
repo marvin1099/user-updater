@@ -154,9 +154,7 @@ def test_boolean_is_not_treated_as_a_one_hour_reschedule(tmp_path: Path) -> None
     assert action is TickAction.WAITING_FOR_RESPONSE
 
 
-def test_system_reschedule_uses_system_policy_and_ignores_start_now(
-    tmp_path: Path,
-) -> None:
+def test_system_reschedule_uses_system_policy(tmp_path: Path) -> None:
     raw = policy_to_mapping(load_policy())
     raw["schedule"]["days"] = ["sun"]
     raw["schedule"]["time"] = "17:00"
@@ -181,22 +179,6 @@ def test_system_reschedule_uses_system_policy_and_ignores_start_now(
         is TickAction.DEFERRED
     )
     assert store.load().deferred_until == (NOW + timedelta(hours=13, minutes=1)).isoformat()
-
-    store.save(
-        UpdateState(
-            phase="awaiting_response",
-            run_id="system-start-now",
-            scheduled_for=NOW.isoformat(),
-            response_deadline=(NOW + timedelta(minutes=5)).isoformat(),
-        )
-    )
-    assert (
-        coordinator.tick(
-            NOW + timedelta(minutes=1),
-            [UserRequest(run_id="system-start-now", action="start_now")],
-        )
-        is TickAction.WAITING_FOR_RESPONSE
-    )
 
 
 def test_timely_response_is_honored_before_deadline(tmp_path: Path) -> None:

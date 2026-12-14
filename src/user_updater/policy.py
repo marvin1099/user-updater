@@ -41,6 +41,7 @@ _DEFAULTS: dict[str, Any] = {
     "updates": {
         "run_system": True,
         "run_user_tools": True,
+        "topgrade_cleanup": True,
         "user_tools": list(_USER_TOOLS),
         "allow_custom_user_tools": True,
         "self_update_source": None,
@@ -61,7 +62,11 @@ _DEFAULTS: dict[str, Any] = {
         "system": {"fail_next": 0, "succeed_next": 0},
         "user_tools": {"fail_next": 0, "succeed_next": 0},
     },
-    "window": {"automatic_positioning": True},
+    "window": {
+        "automatic_positioning": True,
+        "focus_on_spawn": True,
+        "suppression_options_hours": [1, 4, 24],
+    },
     "system_scripts": {
         "before": {"builder": False, "root": False},
         "after": {"builder": False, "root": False},
@@ -99,11 +104,16 @@ class InteractionPolicy:
     max_user_tools_deferral_hours: int
     max_system_deferral_hours: int
 
+    def allows_response(self, task_id: str) -> bool:
+        """Allow user responses to a pending update; delays have separate limits."""
+        return task_id != "system" or self.allow_system_deferral
+
 
 @dataclass(frozen=True)
 class UpdatePolicy:
     run_system: bool
     run_user_tools: bool
+    topgrade_cleanup: bool
     user_tools: tuple[str, ...]
     allow_custom_user_tools: bool
     self_update_source: str | None
@@ -142,6 +152,8 @@ class SecurityPolicy:
 @dataclass(frozen=True)
 class WindowPolicy:
     automatic_positioning: bool
+    focus_on_spawn: bool
+    suppression_options_hours: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -242,6 +254,7 @@ def policy_to_mapping(policy: Policy) -> dict[str, Any]:
         "updates": {
             "run_system": policy.updates.run_system,
             "run_user_tools": policy.updates.run_user_tools,
+            "topgrade_cleanup": policy.updates.topgrade_cleanup,
             "user_tools": list(policy.updates.user_tools),
             "allow_custom_user_tools": policy.updates.allow_custom_user_tools,
             "self_update_source": policy.updates.self_update_source,
@@ -261,7 +274,11 @@ def policy_to_mapping(policy: Policy) -> dict[str, Any]:
             }
             for task in ("system", "user_tools")
         },
-        "window": {"automatic_positioning": policy.window.automatic_positioning},
+        "window": {
+            "automatic_positioning": policy.window.automatic_positioning,
+            "focus_on_spawn": policy.window.focus_on_spawn,
+            "suppression_options_hours": list(policy.window.suppression_options_hours),
+        },
         "system_scripts": {
             phase: {
                 "builder": getattr(policy.system_scripts, phase).builder,
@@ -500,6 +517,7 @@ def _make_policy(raw: dict[str, Any]) -> Policy:
     updates = UpdatePolicy(
         run_system=_boolean(updates_raw["run_system"], "updates.run_system"),
         run_user_tools=_boolean(updates_raw["run_user_tools"], "updates.run_user_tools"),
+        topgrade_cleanup=_boolean(updates_raw["topgrade_cleanup"], "updates.topgrade_cleanup"),
         user_tools=tools,
         allow_custom_user_tools=_boolean(
             updates_raw["allow_custom_user_tools"], "updates.allow_custom_user_tools"
@@ -522,10 +540,21 @@ def _make_policy(raw: dict[str, Any]) -> Policy:
     )
 
     window_raw = raw["window"]
+    suppression_options_raw = window_raw["suppression_options_hours"]
+    if not isinstance(suppression_options_raw, list) or not suppression_options_raw:
+        raise PolicyError("window.suppression_options_hours must be a non-empty list")
+    suppression_options = tuple(
+        _integer(value, "window.suppression_options_hours item", minimum=1, maximum=168)
+        for value in suppression_options_raw
+    )
+    if len(set(suppression_options)) != len(suppression_options):
+        raise PolicyError("window.suppression_options_hours must be unique")
     window = WindowPolicy(
         automatic_positioning=_boolean(
             window_raw["automatic_positioning"], "window.automatic_positioning"
-        )
+        ),
+        focus_on_spawn=_boolean(window_raw["focus_on_spawn"], "window.focus_on_spawn"),
+        suppression_options_hours=suppression_options,
     )
 
     scripts_raw = raw["system_scripts"]

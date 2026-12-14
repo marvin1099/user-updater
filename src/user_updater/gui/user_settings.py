@@ -127,6 +127,13 @@ class UserSettingsDialog(QDialog):
             "Place compact and details windows at the bottom-right of the primary display."
         )
         form.addRow("Window positioning", self.automatic_window_positioning)
+        self.focus_on_spawn = QCheckBox("Focus and keep updater windows on top when shown")
+        self.focus_on_spawn.setChecked(policy.window.focus_on_spawn)
+        self.focus_on_spawn.setToolTip(
+            "Turn this off to keep automatically shown updater windows behind other apps when "
+            "possible. Opening a window manually still works."
+        )
+        form.addRow("Window focus", self.focus_on_spawn)
 
         self.self_update_source = QLineEdit()
         self.self_update_source.setObjectName("selfUpdateSource")
@@ -229,6 +236,7 @@ class UserSettingsDialog(QDialog):
             window=replace(
                 self.policy.window,
                 automatic_positioning=self.automatic_window_positioning.isChecked(),
+                focus_on_spawn=self.focus_on_spawn.isChecked(),
             ),
         )
         return validate_policy_data(policy_to_mapping(updated))

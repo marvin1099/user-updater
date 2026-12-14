@@ -67,7 +67,7 @@ next timer check.
 - **Retries:** up to two automatic retries, 15 minutes apart. User-requested retries are disabled by default and can be limited separately for each task. When system retries are enabled, active users can use their allowed retries without an administrator password.
 - **Personal tools:** administrators set the allow-list; users can opt out of allowed tools. Custom user scripts are off by default and always run as their owner.
 
-System updates run through Topgrade under a short-lived builder account. Its passwordless sudo is restricted to the detected package manager and Flatpak by default; the builder is not given Docker-group access. Firmware and Docker container updates run as separate, narrowly scoped Topgrade steps under the root-owned worker. The Docker step uses an isolated CLI configuration and targets the local system daemon. Administrators can optionally configure before/after hooks under `/etc/user-updater/scripts/`; root hooks run as root, so enable them only for trusted scripts.
+System updates run through Topgrade under a short-lived builder account. Topgrade cache cleanup is enabled by default and can be changed in Admin settings (`updates.topgrade_cleanup`); on Arch/Garuda, this removes all cached package archives, including rollback copies. The builder's passwordless sudo is restricted to the detected package manager and Flatpak by default; it is not given Docker-group access. Firmware and Docker container updates run as separate, narrowly scoped Topgrade steps under the root-owned worker. The Docker step uses an isolated CLI configuration and targets the local system daemon. Administrators can optionally configure before/after hooks under `/etc/user-updater/scripts/`; root hooks run as root, so enable them only for trusted scripts.
 
 ## Configuration and desktop client
 
@@ -82,7 +82,7 @@ The compact window shows task status and response controls. **Full details** pro
 Per-user state and personal-tool output are readable only by their owner. The shared system log is readable by local users but writable only by root. Run history keeps up to 20 metadata-only summaries per task. If a worker is interrupted during an update, the next tick marks that run failed rather than replaying a potentially partial update.
 Install and uninstall logs include the service, timer, desktop, and polkit file changes, plus systemd reload/enable/start/stop/disable actions. System actions are recorded in the shared log; user actions go to the private user log. `uninstall --purge` removes those logs along with the saved local data.
 
-Automatic window placement is enabled by default. KDE Plasma Wayland can use optional `kdotool`; compositors supporting `wlr-layer-shell` can use the optional native bridge. Otherwise, placement is left to the desktop compositor.
+Automatic window placement and focus/on-top behavior are enabled by default and configurable in settings. Full details includes a quiet-time control using administrator-configured durations (default 1, 4, or 24 hours). Quiet time does not delay updates; pop-ups appear behind other apps when the compositor supports it. KDE Plasma Wayland can use optional `kdotool` for placement; compositors supporting `wlr-layer-shell` can use the optional native bridge.
 
 ## Commands
 
@@ -91,23 +91,28 @@ Run these as `user-updater <command>`:
 | Purpose | System-wide | User-only |
 | --- | --- | --- |
 | Show status or history | `status --system`, `history --system` | `status --user`, `history --user` |
-| View or export logs | `logs --system` (root only) | `logs --user` |
+| View or export logs | `logs --system` | `logs --user` |
 | Open the desktop client | `gui --system` | `gui --user` |
 | Request a retry | `retry --system` (polkit) | `retry --user` |
 | Start system updates immediately | `run-now --system` (root only) | — |
 | Start personal-tool updates immediately | `run-user-tools-now --system` (root only; all active users) | `run-now --user` (this user's tools) |
-| Schedule a personal-tool prompt now | Admin settings | `schedule-prompt --user` |
+| Schedule update now | `schedule-prompt --system` (polkit) | `schedule-prompt --user` |
 | Update the installed app from its git source | `self-update --system` (root) | `self-update --user` |
-| Run one scheduler check | `tick --system` (normally systemd) | — |
+| Run one scheduler check | `tick --system` (root; normally systemd) | `tick --user` |
 | Install or remove integration | `install --system`, `uninstall --system` | `install --user`, `uninstall --user` |
 
 Add `--output FILE` to export logs. Add `--purge` to uninstall to also remove the policy and saved state. Other useful commands are `user-updater doctor` and `user-updater demo`.
 
 `run-user-tools-now --system` starts personal-tool updates for every active local desktop user. It follows the administrator's tool allow-list and internet-stability settings.
 
-`schedule-prompt --user` creates a real prompt for this account without starting updates
-immediately. The response window and allowed delays apply; an overdue postponement resumes on
-the next timer check after the computer is back on.
+`schedule-prompt --system` requests administrator authorization and creates a machine-wide update
+prompt without starting updates immediately. `schedule-prompt --user` does the same for this
+account's personal-tool updates. The response window and allowed delays apply; an overdue
+postponement resumes on the next timer check after the computer is back on.
+
+`tick --user` runs one check of this account's personal-tool schedule. If an update is due, it may
+start that update; it is not a dry run. The system-wide `tick --system` requires root and is
+normally run by systemd.
 
 `self-update` updates the installed app from a git clone you control. Because `uv tool install`
 copies the code, the installer cannot know where the original clone lives, so record it once with

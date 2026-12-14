@@ -91,12 +91,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     prompt_now = commands.add_parser(
         "schedule-prompt",
-        help="Schedule a personal-tool update prompt immediately",
+        help="Schedule an update prompt immediately",
     )
-    prompt_now.add_argument(
+    prompt_scope = prompt_now.add_mutually_exclusive_group(required=True)
+    prompt_scope.add_argument(
+        "--system",
+        action="store_true",
+        help="Schedule a machine-wide update prompt (administrator authorization required)",
+    )
+    prompt_scope.add_argument(
         "--user",
         action="store_true",
-        required=True,
         help="Schedule a prompt for this account's personal-tool updates",
     )
 
@@ -169,6 +174,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "run-user-tools-now":
             return _run_user_tools_now(system_mode)
         if args.command == "schedule-prompt":
+            if args.system:
+                return _schedule_system_prompt()
             return _schedule_current_user_prompt(system_mode)
         if args.command == "self-update":
             return _self_update(system_mode, args.source, args.branch)
@@ -890,6 +897,31 @@ def _schedule_current_user_prompt(system_mode: bool) -> int:
     return 0
 
 
+def _schedule_system_prompt() -> int:
+    """Request a machine-wide prompt through the installed polkit helper."""
+    if os.geteuid() == 0:
+        return _schedule_prompt("system", system_mode=True)
+
+    executable = _executable_path()
+    _require_trusted_system_install(executable)
+    pkexec = shutil.which("pkexec")
+    if pkexec is None:
+        raise RuntimeError("pkexec is required to schedule a machine-wide update prompt")
+    helper = executable.with_name("user-updater-admin")
+    result = subprocess.run(
+        [pkexec, str(helper), "schedule-system-prompt"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.stdout:
+        print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+    if result.stderr:
+        print(result.stderr, file=sys.stderr, end="" if result.stderr.endswith("\n") else "\n")
+    return result.returncode
+
+
 def _schedule_prompt(task_id: str, system_mode: bool) -> int:
     """Schedule a due response prompt without immediately running update commands."""
     if not system_mode:
@@ -1140,8 +1172,6 @@ def _logs(system_mode: bool, lines: int, output: Path | None) -> int:
     if not 1 <= lines <= 10_000:
         raise ValueError("log line count must be between 1 and 10000")
     paths = system_paths() if system_mode else user_paths()
-    if system_mode:
-        _require_root("machine-wide log access")
     log_file = current_log_path(paths.log_file)
     content = log_file.read_bytes()
     if output is not None:
